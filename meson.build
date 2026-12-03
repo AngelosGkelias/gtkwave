@@ -30,9 +30,12 @@ version_h = vcs_tag(input: 'src/version.h.in', output: 'version.h')
 glib_req = '>=2.72.0'
 glib_req_macro = 'GLIB_VERSION_2_72'
 json_glib_req = '>=1.6.6'
-gtk_req = '>=3.24.0'
-gtk_mac_integration_req = '>=3.0.0'
-gtk4_req = '>=4.6'
+# GTK 4.12 and libadwaita 1.4 provide the widgets used by the GTK4 viewer:
+# AdwApplication, AdwApplicationWindow and AdwToolbarView.  libadwaita 1.4
+# also provides AdwAboutWindow, which is used instead of the 1.5-only
+# AdwAboutDialog.
+gtk4_req = '>=4.12'
+libadwaita_req = '>=1.4'
 zlib_req = '>=1.2.0'
 bzip2_req = '>=1.0.0'
 
@@ -41,17 +44,12 @@ bzip2_req = '>=1.0.0'
 glib_dep = dependency('glib-2.0', version: glib_req)
 gobject_dep = dependency('gobject-2.0', version: glib_req)
 gio_dep = dependency('gio-2.0', version: glib_req)
-gtk_dep = dependency('gtk+-3.0', version: gtk_req)
 gtk4_dep = dependency('gtk4', version: gtk4_req)
-gtk_unix_print_dep = dependency(
-    'gtk+-unix-print-3.0',
-    version: gtk_req,
+libadwaita_dep = dependency('libadwaita-1', version: libadwaita_req)
+gtk4_unix_print_dep = dependency(
+    'gtk4-unix-print',
+    version: gtk4_req,
     required: false,
-)
-gtk_mac_integration_dep = dependency(
-    'gtk-mac-integration-gtk3',
-    version: gtk_mac_integration_req,
-    required: host_machine.system() == 'darwin',
 )
 json_glib_dep = dependency('json-glib-1.0', version: json_glib_req)
 zlib_dep = dependency('zlib', version: zlib_req)
@@ -133,7 +131,7 @@ config.set('HAVE_FCNTL', cc.has_header('fcntl.h'))
 config.set10('HAVE_UNISTD_H', cc.has_header('unistd.h'))
 config.set('HAVE_LIBPTHREAD', thread_dep.found())
 config.set('_WAVE_HAVE_JUDY', judy_dep.found())
-config.set('WAVE_GTK_UNIX_PRINT', gtk_unix_print_dep.found())
+config.set('WAVE_GTK_UNIX_PRINT', gtk4_unix_print_dep.found())
 config.set('WAVE_USE_STRUCT_PACKING', get_option('struct_packing'))
 config.set('WAVE_MANYMARKERS_MODE', get_option('manymarkers'))
 config.set('WAVE_DISABLE_FAST_TREE', not get_option('fasttree'))

@@ -73,9 +73,9 @@ gtkwave_sources = [
 
 gtkwave_dependencies = [
     glib_dep,
-    gtk_dep,
-    gtk_mac_integration_dep,
-    gtk_unix_print_dep,
+    gtk4_dep,
+    libadwaita_dep,
+    gtk4_unix_print_dep,
     m_dep,
     libfst_dep,
     libjrb_dep,
@@ -107,25 +107,27 @@ executable(
 
 # twinwave
 
-twinwave_sources = [
-    'twinwave.c',
-]
+if gtk4_dep.found()
+    twinwave_sources = [
+        'twinwave.c',
+    ]
 
-twinwave_dependencies = [
-    gtk_dep,
-    libgtkwave_dep,
-]
+    twinwave_dependencies = [
+        gtk4_dep,
+        libgtkwave_dep,
+    ]
 
-twinwave_include_directories = [
-    config_inc,
-    # 'cocoa',
-]
+    twinwave_include_directories = [
+        config_inc,
+        # 'cocoa',
+    ]
 
-executable(
-    'twinwave',
-    twinwave_sources,
-    dependencies: twinwave_dependencies,
-    include_directories: twinwave_include_directories,
-    install: true,
-    install_rpath: install_rpath,
-)
+    executable(
+        'twinwave',
+        twinwave_sources,
+        dependencies: twinwave_dependencies,
+        include_directories: twinwave_include_directories,
+        install: true,
+        install_rpath: install_rpath,
+    )
+endif

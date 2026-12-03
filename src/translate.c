@@ -323,17 +323,30 @@ int install_file_filter(int which)
 
 /************************************************************************/
 
-static void destroy_callback(GtkWidget *widget, GtkWidget *nothing)
+static void destroy_callback(GtkWidget *widget, gpointer nothing)
 {
     (void)widget;
     (void)nothing;
 
     GLOBALS->is_active_translate_c_5 = 0;
-    gtk_widget_destroy(GLOBALS->window_translate_c_11);
-    GLOBALS->window_translate_c_11 = NULL;
+    if (GLOBALS->window_translate_c_11) {
+        gtk_window_destroy(GTK_WINDOW(GLOBALS->window_translate_c_11));
+        GLOBALS->window_translate_c_11 = NULL;
+    }
 }
 
-static void ok_callback(GtkWidget *widget, GtkWidget *nothing)
+static gboolean close_request_callback(GtkWindow *window, gpointer nothing)
+{
+    (void)window;
+    (void)nothing;
+
+    /* GTK4 destroys the window after the handler returns FALSE. */
+    GLOBALS->is_active_translate_c_5 = 0;
+    GLOBALS->window_translate_c_11 = NULL;
+    return (FALSE);
+}
+
+static void ok_callback(GtkWidget *widget, gpointer nothing)
 {
     install_file_filter(GLOBALS->current_filter_translate_c_2);
     destroy_callback(widget, nothing);
@@ -351,12 +364,12 @@ static void add_filter_callback_2(GtkWidget *widget, GtkWidget *nothing)
     }
 
     if (*GLOBALS->fileselbox_text) {
-        for (i = 0; i < GLOBALS->num_file_filters; i++) {
+        for (i = 1; i <= GLOBALS->num_file_filters; i++) {
             if (GLOBALS->filesel_filter[i]) {
                 if (!strcmp(GLOBALS->filesel_filter[i], *GLOBALS->fileselbox_text)) {
                     status_text("Filter already imported.\n");
-                    if (GLOBALS->is_active_translate_c_5)
-                        gdk_window_raise(gtk_widget_get_window(GLOBALS->window_translate_c_11));
+                    if (GLOBALS->is_active_translate_c_5 && GLOBALS->window_translate_c_11)
+                        gtk_window_present(GTK_WINDOW(GLOBALS->window_translate_c_11));
                     return;
                 }
             }
@@ -384,8 +397,8 @@ static void add_filter_callback_2(GtkWidget *widget, GtkWidget *nothing)
         GLOBALS->num_file_filters--;
     }
 
-    if (GLOBALS->is_active_translate_c_5)
-        gdk_window_raise(gtk_widget_get_window(GLOBALS->window_translate_c_11));
+    if (GLOBALS->is_active_translate_c_5 && GLOBALS->window_translate_c_11)
+        gtk_window_present(GTK_WINDOW(GLOBALS->window_translate_c_11));
 }
 
 static void add_filter_callback(GtkWidget *widget, GtkWidget *nothing)
@@ -416,28 +429,33 @@ void trans_searchbox(const char *title)
     const gchar *titles[] = {"Filter Select"};
 
     if (GLOBALS->is_active_translate_c_5) {
-        gdk_window_raise(gtk_widget_get_window(GLOBALS->window_translate_c_11));
+        if (GLOBALS->window_translate_c_11)
+            gtk_window_present(GTK_WINDOW(GLOBALS->window_translate_c_11));
         return;
     }
 
     GLOBALS->is_active_translate_c_5 = 1;
     GLOBALS->current_filter_translate_c_2 = 0;
 
-    /* create a new modal window */
-    GLOBALS->window_translate_c_11 =
-        gtk_window_new(GLOBALS->disable_window_manager ? GTK_WINDOW_POPUP : GTK_WINDOW_TOPLEVEL);
+    /* create a new modeless window */
+    GLOBALS->window_translate_c_11 = gtk_window_new();
+    if (GLOBALS->disable_window_manager)
+        gtk_window_set_decorated(GTK_WINDOW(GLOBALS->window_translate_c_11), FALSE);
     install_focus_cb(GLOBALS->window_translate_c_11,
                      ((char *)&GLOBALS->window_translate_c_11) - ((char *)GLOBALS));
 
     gtk_window_set_title(GTK_WINDOW(GLOBALS->window_translate_c_11), title);
-    gtkwave_signal_connect(GLOBALS->window_translate_c_11,
-                           "delete_event",
-                           (GCallback)destroy_callback,
-                           NULL);
-    gtk_container_set_border_width(GTK_CONTAINER(GLOBALS->window_translate_c_11), 12);
+    g_signal_connect(GLOBALS->window_translate_c_11,
+                     "close-request",
+                     G_CALLBACK(close_request_callback),
+                     NULL);
 
     GtkWidget *main_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
-    gtk_container_add(GTK_CONTAINER(GLOBALS->window_translate_c_11), main_vbox);
+    gtk_widget_set_margin_start(main_vbox, 12);
+    gtk_widget_set_margin_end(main_vbox, 12);
+    gtk_widget_set_margin_top(main_vbox, 12);
+    gtk_widget_set_margin_bottom(main_vbox, 12);
+    gtk_window_set_child(GTK_WINDOW(GLOBALS->window_translate_c_11), main_vbox);
 
     GLOBALS->sig_store_translate = gtk_list_store_new(N_COLUMNS, G_TYPE_STRING);
     GtkWidget *sig_view =
@@ -470,49 +488,53 @@ void trans_searchbox(const char *title)
                            -1);
     }
 
-    GtkWidget *scrolled_win = gtk_scrolled_window_new(NULL, NULL);
-    gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(scrolled_win), GTK_SHADOW_IN);
+    GtkWidget *scrolled_win = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_has_frame(GTK_SCROLLED_WINDOW(scrolled_win), TRUE);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled_win),
                                    GTK_POLICY_AUTOMATIC,
                                    GTK_POLICY_AUTOMATIC);
-    gtk_widget_set_size_request(GTK_WIDGET(scrolled_win), -1, 300);
-    gtk_container_add(GTK_CONTAINER(scrolled_win), sig_view);
+    gtk_widget_set_size_request(scrolled_win, -1, 300);
+    gtk_widget_set_vexpand(scrolled_win, TRUE);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled_win), sig_view);
 
-    gtk_box_pack_start(GTK_BOX(main_vbox), scrolled_win, TRUE, TRUE, 0);
+    gtk_box_append(GTK_BOX(main_vbox), scrolled_win);
 
     GtkWidget *add_button = gtk_button_new_with_label("Add Filter to List");
-    gtkwave_signal_connect_object(add_button,
-                                  "clicked",
-                                  G_CALLBACK(add_filter_callback),
-                                  GLOBALS->window_translate_c_11);
+    gtkwave_signal_connect(add_button,
+                           "clicked",
+                           G_CALLBACK(add_filter_callback),
+                           GLOBALS->window_translate_c_11);
     gtk_tooltips_set_tip_2(
         add_button,
         "Bring up a file requester to add a filter to the filter select window.");
-    gtk_box_pack_start(GTK_BOX(main_vbox), add_button, FALSE, FALSE, 0);
+    gtk_box_append(GTK_BOX(main_vbox), add_button);
 
     GtkWidget *button_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
     gtk_box_set_homogeneous(GTK_BOX(button_box), TRUE);
-    gtk_box_pack_start(GTK_BOX(main_vbox), button_box, FALSE, FALSE, 0);
+    gtk_box_append(GTK_BOX(main_vbox), button_box);
 
     GtkWidget *ok_button = gtk_button_new_with_label("OK");
-    gtkwave_signal_connect_object(ok_button,
-                                  "clicked",
-                                  G_CALLBACK(ok_callback),
-                                  GLOBALS->window_translate_c_11);
+    gtkwave_signal_connect(ok_button,
+                           "clicked",
+                           G_CALLBACK(ok_callback),
+                           GLOBALS->window_translate_c_11);
     gtk_tooltips_set_tip_2(ok_button,
                            "Add selected signals to end of the display on the main window.");
-    gtk_box_pack_start(GTK_BOX(button_box), ok_button, TRUE, TRUE, 0);
+    gtk_widget_set_hexpand(ok_button, TRUE);
+    gtk_box_append(GTK_BOX(button_box), ok_button);
 
     GtkWidget *cancel_button = gtk_button_new_with_label("Cancel");
-    gtkwave_signal_connect_object(cancel_button,
-                                  "clicked",
-                                  G_CALLBACK(destroy_callback),
-                                  GLOBALS->window_translate_c_11);
+    gtkwave_signal_connect(cancel_button,
+                           "clicked",
+                           G_CALLBACK(destroy_callback),
+                           GLOBALS->window_translate_c_11);
     gtk_tooltips_set_tip_2(cancel_button, "Do nothing and return to the main window.");
-    gtk_box_pack_start(GTK_BOX(button_box), cancel_button, TRUE, TRUE, 0);
+    gtk_widget_set_hexpand(cancel_button, TRUE);
+    gtk_box_append(GTK_BOX(button_box), cancel_button);
 
-    gtk_widget_set_size_request(GTK_WIDGET(GLOBALS->window_translate_c_11), 400, 400);
-    gtk_widget_show_all(GLOBALS->window_translate_c_11);
+    gtk_window_set_default_widget(GTK_WINDOW(GLOBALS->window_translate_c_11), ok_button);
+    gtk_window_set_default_size(GTK_WINDOW(GLOBALS->window_translate_c_11), 400, 400);
+    gtk_window_present(GTK_WINDOW(GLOBALS->window_translate_c_11));
 }
 
 /*
@@ -523,8 +545,8 @@ static void set_current_translate_generic(const char *name, int typ)
     int i;
 
     if (typ) {
-        for (i = 1; i < GLOBALS->num_file_filters + 1; i++) {
-            if (!strcmp(GLOBALS->filesel_filter[i], name)) {
+        for (i = 1; i <= GLOBALS->num_file_filters; i++) {
+            if (GLOBALS->filesel_filter[i] && !strcmp(GLOBALS->filesel_filter[i], name)) {
                 GLOBALS->current_translate_file = i;
                 return;
             }

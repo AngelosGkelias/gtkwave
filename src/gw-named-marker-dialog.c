@@ -68,7 +68,7 @@ static gboolean parse_time_entry(GtkEntry *entry, GwNamedMarkerDialog *dialog, G
 {
     g_return_val_if_fail(time_out != NULL, FALSE);
 
-    gchar *text = g_strdup(gtk_entry_get_text(entry));
+    gchar *text = g_strdup(gtk_editable_get_text(GTK_EDITABLE(entry)));
     g_strstrip(text);
 
     if (text[0] == '\0') {
@@ -109,8 +109,18 @@ static void gw_named_marker_dialog_response(GtkDialog *dialog, gint response_id)
             GtkEntry *time_entry = g_ptr_array_index(self->time_entries, i);
             GtkEntry *alias_entry = g_ptr_array_index(self->alias_entries, i);
 
-            const gchar *time_str = gtk_entry_get_text(time_entry);
-            const gchar *alias_str = gtk_entry_get_text(alias_entry);
+            const gchar *time_str = gtk_editable_get_text(GTK_EDITABLE(time_entry));
+            const gchar *alias_str = gtk_editable_get_text(GTK_EDITABLE(alias_entry));
+
+            /* An empty time field means "marker disabled"; without this
+             * check unformat_time("") would place a marker at time zero. */
+            const gchar *first_nonspace = time_str;
+            while (g_ascii_isspace(*first_nonspace)) {
+                first_nonspace++;
+            }
+            if (*first_nonspace == '\0') {
+                continue;
+            }
 
             GwTime global_time_offset = gw_dump_file_get_global_time_offset(GLOBALS->dump_file);
             GwTimeDimension time_dimension = gw_dump_file_get_time_dimension(GLOBALS->dump_file);
@@ -127,7 +137,7 @@ static void gw_named_marker_dialog_response(GtkDialog *dialog, gint response_id)
         }
     }
 
-    gtk_widget_destroy(GTK_WIDGET(dialog));
+    gtk_window_destroy(GTK_WINDOW(dialog));
 }
 
 static void gw_named_marker_dialog_class_init(GwNamedMarkerDialogClass *klass)
@@ -159,9 +169,9 @@ static void gw_named_marker_dialog_class_init(GwNamedMarkerDialogClass *klass)
     gtk_widget_class_bind_template_child(widget_class, GwNamedMarkerDialog, scrolled_window);
 }
 
-gboolean on_time_entry_focus_out(GtkWidget *widget, GdkEventFocus event, gpointer user_data)
+static void on_time_entry_focus_out(GtkEventControllerFocus *controller, gpointer user_data)
 {
-    GtkEntry *entry = GTK_ENTRY(widget);
+    GtkEntry *entry = GTK_ENTRY(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller)));
     GwNamedMarkerDialog *dialog = user_data;
 
     GwTime time = 0;
@@ -171,12 +181,10 @@ gboolean on_time_entry_focus_out(GtkWidget *widget, GdkEventFocus event, gpointe
 
         reformat_time_simple(buf, time, time_dimension);
 
-        gtk_entry_set_text(entry, buf);
+        gtk_editable_set_text(GTK_EDITABLE(entry), buf);
     } else {
-        gtk_entry_set_text(entry, "");
+        gtk_editable_set_text(GTK_EDITABLE(entry), "");
     }
-
-    return GDK_EVENT_PROPAGATE;
 }
 
 static void gw_named_marker_dialog_init(GwNamedMarkerDialog *self)
@@ -215,6 +223,12 @@ static void gw_named_marker_dialog_constructed(GObject *object)
         gtk_entry_set_max_length(GTK_ENTRY(time_entry), 48);
         gtk_entry_set_activates_default(GTK_ENTRY(time_entry), TRUE);
         gtk_widget_set_hexpand(time_entry, TRUE);
+        gchar *accessible_label = g_strdup_printf("Marker %s time", name);
+        gtk_accessible_update_property(GTK_ACCESSIBLE(time_entry),
+                                       GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                       accessible_label,
+                                       -1);
+        g_free(accessible_label);
         gtk_grid_attach_next_to(GTK_GRID(self->grid), time_entry, label, GTK_POS_RIGHT, 1, 1);
 
         GtkWidget *alias_entry = gtk_entry_new();
@@ -223,9 +237,20 @@ static void gw_named_marker_dialog_constructed(GObject *object)
         gtk_entry_set_activates_default(GTK_ENTRY(alias_entry), TRUE);
         gtk_widget_set_margin_end(alias_entry, 6);
         gtk_widget_set_hexpand(alias_entry, TRUE);
+        accessible_label = g_strdup_printf("Marker %s name", name);
+        gtk_accessible_update_property(GTK_ACCESSIBLE(alias_entry),
+                                       GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                       accessible_label,
+                                       -1);
+        g_free(accessible_label);
         gtk_grid_attach_next_to(GTK_GRID(self->grid), alias_entry, time_entry, GTK_POS_RIGHT, 1, 1);
 
-        g_signal_connect(time_entry, "focus-out-event", G_CALLBACK(on_time_entry_focus_out), NULL);
+        GtkEventController *focus_controller = gtk_event_controller_focus_new();
+        g_signal_connect(focus_controller,
+                         "leave",
+                         G_CALLBACK(on_time_entry_focus_out),
+                         self);
+        gtk_widget_add_controller(time_entry, focus_controller);
 
         g_ptr_array_add(self->time_entries, time_entry);
         g_ptr_array_add(self->alias_entries, alias_entry);
@@ -233,29 +258,28 @@ static void gw_named_marker_dialog_constructed(GObject *object)
         if (gw_marker_is_enabled(marker)) {
             GwTimeDimension time_dimension = gw_dump_file_get_time_dimension(GLOBALS->dump_file);
             reformat_time_simple(buf, gw_marker_get_position(marker), time_dimension);
-            gtk_entry_set_text(GTK_ENTRY(time_entry), buf);
-            gtk_entry_set_text(GTK_ENTRY(alias_entry), gw_marker_get_alias(marker));
+            gtk_editable_set_text(GTK_EDITABLE(time_entry), buf);
+            gtk_editable_set_text(GTK_EDITABLE(alias_entry), gw_marker_get_alias(marker));
         }
     }
-
-    gboolean use_header_bar = FALSE;
-    g_object_get(object, "use-header-bar", &use_header_bar, NULL);
-    if (!use_header_bar) {
-        gtk_widget_set_margin_bottom(self->scrolled_window, 12);
-    }
-
-    gtk_widget_show_all(self->grid);
 }
 
 GtkWidget *gw_named_marker_dialog_new(GwNamedMarkers *markers)
 {
-    gboolean use_header = FALSE;
-    g_object_get(gtk_settings_get_default(), "gtk-dialogs-use-header", &use_header, NULL);
+    /* A header bar keeps the title and the Cancel/OK actions visible even on
+     * small screens, and is what libadwaita applications use for dialogs. */
+    GtkWidget *dialog = g_object_new(GW_TYPE_NAMED_MARKER_DIALOG,
+                                     "markers",
+                                     markers,
+                                     "use-header-bar",
+                                     TRUE,
+                                     NULL);
 
-    return g_object_new(GW_TYPE_NAMED_MARKER_DIALOG,
-                        "markers",
-                        markers,
-                        "use-header-bar",
-                        use_header,
-                        NULL);
+    if (GLOBALS->mainwindow != NULL) {
+        gtk_window_set_transient_for(GTK_WINDOW(dialog), GTK_WINDOW(GLOBALS->mainwindow));
+    }
+    gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dialog), 480, 520);
+
+    return dialog;
 }

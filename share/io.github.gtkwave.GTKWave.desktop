@@ -1,10 +1,9 @@
 [Desktop Entry]
-Encoding=UTF-8
 Name=GTKWave
 GenericName=Electronic Waveform Viewer
 Comment=Display simulation results
 Exec=gtkwave
-Icon=gtkwave
+Icon=io.github.gtkwave.GTKWave
 Terminal=false
 Type=Application
 StartupNotify=true

@@ -13,6 +13,7 @@
 #define WAVE_PIXMAPS_H
 
 #include <gtk/gtk.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
 
 typedef struct
 {

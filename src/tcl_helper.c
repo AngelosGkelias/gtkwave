@@ -1493,10 +1493,11 @@ static char *give_value_string(GwTrace *t)
 
 char *add_dnd_from_searchbox(void)
 {
-    int i;
     char *one_entry = NULL, *mult_entry = NULL;
     unsigned int mult_len = 0;
     GtkTreeIter iter;
+    GtkTreeModel *model =
+        GLOBALS->sig_store_search ? GTK_TREE_MODEL(GLOBALS->sig_store_search) : NULL;
     enum
     {
         NAME_COLUMN,
@@ -1504,56 +1505,65 @@ char *add_dnd_from_searchbox(void)
         N_COLUMNS
     };
 
-    gtk_tree_model_get_iter_first(GTK_TREE_MODEL(GLOBALS->sig_store_search), &iter);
-    for (i = 0; i < GLOBALS->num_rows_search_c_2; i++) {
-        GwSymbol *s, *t;
+    if (!model)
+        return (NULL);
 
-        gtk_tree_model_get(GTK_TREE_MODEL(GLOBALS->sig_store_search), &iter, PTR_COLUMN, &s, -1);
-        gtk_tree_model_iter_next(GTK_TREE_MODEL(GLOBALS->sig_store_search), &iter);
-        if (get_s_selected(s)) {
-            if ((!s->vec_root) || (!GLOBALS->autocoalesce)) {
-            } else {
-                t = s->vec_root;
-                set_s_selected(t, 1);
-                t = t->vec_chain;
-                while (t) {
-                    if (get_s_selected(t)) {
-                        set_s_selected(t, 0);
-                    }
+    if (gtk_tree_model_get_iter_first(model, &iter)) {
+        do {
+            GwSymbol *s, *t;
+
+            gtk_tree_model_get(model, &iter, PTR_COLUMN, &s, -1);
+            if (!s)
+                continue;
+
+            if (get_s_selected(s)) {
+                if ((!s->vec_root) || (!GLOBALS->autocoalesce)) {
+                } else {
+                    t = s->vec_root;
+                    set_s_selected(t, 1);
                     t = t->vec_chain;
+                    while (t) {
+                        if (get_s_selected(t)) {
+                            set_s_selected(t, 0);
+                        }
+                        t = t->vec_chain;
+                    }
                 }
             }
-        }
+        } while (gtk_tree_model_iter_next(model, &iter));
     }
 
-    gtk_tree_model_get_iter_first(GTK_TREE_MODEL(GLOBALS->sig_store_search), &iter);
-    for (i = 0; i < GLOBALS->num_rows_search_c_2; i++) {
-        int len;
-        GwSymbol *s, *t;
+    if (gtk_tree_model_get_iter_first(model, &iter)) {
+        do {
+            int len;
+            GwSymbol *s, *t;
 
-        gtk_tree_model_get(GTK_TREE_MODEL(GLOBALS->sig_store_search), &iter, PTR_COLUMN, &s, -1);
-        gtk_tree_model_iter_next(GTK_TREE_MODEL(GLOBALS->sig_store_search), &iter);
-        if (get_s_selected(s)) {
-            if ((!s->vec_root) || (!GLOBALS->autocoalesce)) {
-                one_entry = make_single_tcl_list_name(s->n->nname, NULL, 0, 0);
-                WAVE_OE_ME
-            } else {
-                len = 0;
-                t = s->vec_root;
-                while (t) {
-                    one_entry = make_single_tcl_list_name(t->n->nname, NULL, 1, 0);
+            gtk_tree_model_get(model, &iter, PTR_COLUMN, &s, -1);
+            if (!s)
+                continue;
+
+            if (get_s_selected(s)) {
+                if ((!s->vec_root) || (!GLOBALS->autocoalesce)) {
+                    one_entry = make_single_tcl_list_name(s->n->nname, NULL, 0, 0);
                     WAVE_OE_ME
+                } else {
+                    len = 0;
+                    t = s->vec_root;
+                    while (t) {
+                        one_entry = make_single_tcl_list_name(t->n->nname, NULL, 1, 0);
+                        WAVE_OE_ME
 
-                    if (get_s_selected(t)) {
-                        if (len)
-                            set_s_selected(t, 0);
+                        if (get_s_selected(t)) {
+                            if (len)
+                                set_s_selected(t, 0);
+                        }
+                        /* len++; */ /* scan-build : artifact of below being removed */
+                        break; /* t=t->vec_chain; ...no longer needed because of the loop above
+                                  and handler in process_tcl_list() */
                     }
-                    /* len++; */ /* scan-build : artifact of below being removed */
-                    break; /* t=t->vec_chain; ...no longer needed because of for() loop above and
-                              handler in process_tcl_list() */
                 }
             }
-        }
+        } while (gtk_tree_model_iter_next(model, &iter));
     }
     return (mult_entry);
 }

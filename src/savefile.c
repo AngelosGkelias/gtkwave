@@ -184,7 +184,14 @@ void write_save_helper(const char *savnam, FILE *wave)
 
     for (guint i = 0; i < num_markers; i++) {
         GwMarker *marker = gw_named_markers_get(markers, i);
-        fprintf(wave, " %" GW_TIME_FORMAT, gw_marker_get_position(marker));
+
+        /* Disabled named markers keep the historical -1 sentinel.  Writing a
+         * stale position here would make the reader re-enable the slot. */
+        if (gw_marker_is_enabled(marker)) {
+            fprintf(wave, " %" GW_TIME_FORMAT, gw_marker_get_position(marker));
+        } else {
+            fprintf(wave, " -1");
+        }
     }
     fprintf(wave, "\n");
 
@@ -192,7 +199,11 @@ void write_save_helper(const char *savnam, FILE *wave)
         GwMarker *marker = gw_named_markers_get(markers, i);
         if (gw_marker_is_enabled(marker)) {
             const gchar *name = gw_marker_get_name(marker);
-            const gchar *alias = gw_marker_get_name(marker);
+            const gchar *alias = gw_marker_get_alias(marker);
+
+            if (alias == NULL) {
+                alias = "";
+            }
 
             if (strlen(name) < 2) {
                 fprintf(wave, "[markername] %s%s\n", name, alias);

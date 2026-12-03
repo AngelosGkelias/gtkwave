@@ -175,7 +175,7 @@ struct Global
     /*
      * file.c
      */
-    GtkFileChooserNative *pFileChoose;
+    GtkFileDialog *pFileChoose; /* owned by file.c while the async chooser is open */
     GtkWidget *fs_file_c_1; /* from file.c 87 */
     char **fileselbox_text; /* from file.c 88 */
     char filesel_ok; /* from file.c 89 */
@@ -185,7 +185,11 @@ struct Global
      */
     char *fontname_signals; /* from fonts.c 92 */
     char *fontname_waves; /* from fonts.c 93 */
+#if GTK_CHECK_VERSION(4, 0, 0)
+    GdkDisplay *fonts_screen; /* GTK4: GdkScreen was removed, use the default display */
+#else
     GdkScreen *fonts_screen;
+#endif
     PangoContext *fonts_context;
     PangoLayout *fonts_layout;
     char use_pango_fonts;

@@ -11,6 +11,11 @@ struct _GwWaveView
 
     cairo_surface_t *traces_surface;
 
+    /* Size and scale factor of traces_surface, in device pixels / factor. */
+    int surface_width;
+    int surface_height;
+    int surface_scale;
+
     gboolean dirty;
 };
 

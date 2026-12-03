@@ -38,8 +38,8 @@ jobs:
           install: >-
             git
             mingw-w64-ucrt-x86_64-toolchain
-            mingw-w64-ucrt-x86_64-gtk3
             mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-glib2
             mingw-w64-ucrt-x86_64-gobject-introspection
@@ -74,10 +74,10 @@ jobs:
 
   build-linux-x86-64:
     name: Build (linux-x86-64)
-    # NOTE: Using ubuntu-latest here links to a newer glibc that is
-    # not backward compatible with Ubuntu LTS 22.x. This supports also
-    # the newer Ubuntu LTS 24.x.
-    runs-on: ubuntu-22.04
+    # NOTE: GTK 4.12+ and libadwaita 1.4+ are not available in Ubuntu
+    # 22.04, so build on 24.04. The resulting binary requires glibc 2.39
+    # and is therefore not backward compatible with Ubuntu 22.04.
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout
@@ -89,8 +89,8 @@ jobs:
           sudo apt-get -y install \
               gperf \
               desktop-file-utils \
-              libgtk-3-dev \
               libgtk-4-dev \
+              libadwaita-1-dev \
               libjudy-dev \
               libgirepository1.0-dev \
               libjson-glib-dev
@@ -160,7 +160,8 @@ jobs:
 
   build-macos-arm64:
     name: Build (macos-arm64)
-    runs-on: macos-14
+    # macos-14 has been retired; macos-15 is the current arm64 runner image.
+    runs-on: macos-15
 
     steps:
       - name: Checkout
@@ -174,9 +175,13 @@ jobs:
         run: |
           brew install \
               meson \
-              gtk+3 \
+              pkg-config \
+              gperf \
+              flex \
               gtk4 \
-              gtk-mac-integration \
+              libadwaita \
+              adwaita-icon-theme \
+              gdk-pixbuf \
               gobject-introspection \
               shared-mime-info \
               desktop-file-utils \
@@ -198,6 +203,121 @@ jobs:
 
           # Export the .app dir location.
           echo "APP_DIR=${HOME}/Applications/GTKWave.app" >> "$GITHUB_ENV"
+
+      - name: Audit the bundled GTKWave.app
+        run: |
+          set -euo pipefail
+
+          app="$APP_DIR"
+          resources="$app/Contents/Resources"
+          bin="$resources/bin"
+          lib="$resources/lib"
+
+          test -x "$app/Contents/MacOS/gtkwave"
+
+          # Required executables: the GUI, the conversion helpers and the
+          # loader-cache helper must all have been bundled.
+          for program in \
+              gtkwave \
+              evcd2vcd \
+              fst2vcd \
+              fstminer \
+              lxt2miner \
+              lxt2vcd \
+              vcd2fst \
+              vcd2lxt \
+              vcd2lxt2 \
+              vcd2vzt \
+              vzt2vcd \
+              vztminer \
+              gdk-pixbuf-query-loaders; do
+            test -x "$bin/$program" || {
+              echo "::error::missing bundled executable: $program"
+              exit 1
+            }
+          done
+
+          plutil -lint "$app/Contents/Info.plist"
+          test -f "$resources/share/glib-2.0/schemas/gschemas.compiled"
+          test -f "$resources/share/icons/Adwaita/index.theme"
+
+          desktop="$resources/share/applications/io.github.gtkwave.GTKWave.desktop"
+          test -f "$desktop"
+          desktop-file-validate "$desktop"
+          grep -qx 'Icon=io.github.gtkwave.GTKWave' "$desktop"
+          if grep -q '^Encoding=' "$desktop"; then
+            echo "::error::desktop file still contains the obsolete Encoding key"
+            exit 1
+          fi
+          test -f "$resources/share/icons/hicolor/scalable/apps/io.github.gtkwave.GTKWave.svg"
+
+          for pattern in 'libgtk-4' 'libadwaita-1' 'libgdk_pixbuf-2'; do
+            found=""
+            for candidate in "$lib"/"$pattern"*.dylib; do
+              if [ -e "$candidate" ]; then
+                found=$candidate
+                break
+              fi
+            done
+            if [ -z "$found" ]; then
+              echo "::error::missing bundled library pattern: $pattern"
+              exit 1
+            fi
+          done
+
+          # No bundled Mach-O file may point at Homebrew or at paths from the
+          # build machine.  Those would break on a clean user system.
+          while IFS= read -r file; do
+            file -b "$file" | grep -q 'Mach-O' || continue
+            if otool -L "$file" | grep -E \
+                -e '/opt/homebrew/' \
+                -e '/usr/local/' \
+                -e '/Users/' \
+                -e '/private/tmp/'; then
+              echo "::error file=$file::bundled binary references the build machine"
+              exit 1
+            fi
+            if otool -l "$file" | grep ' path ' | grep -E \
+                -e '/opt/homebrew/' \
+                -e '/usr/local/' \
+                -e '/Users/' \
+                -e '/private/tmp/'; then
+              echo "::error file=$file::bundled binary has a build-machine rpath"
+              exit 1
+            fi
+          done < <(find "$bin" "$lib" -type f)
+
+          # Headless loader smoke test: the bundled gdk-pixbuf helper loads
+          # every bundled image loader without opening a window.
+          loaders=""
+          for candidate in "$lib"/gdk-pixbuf-2.0/*/loaders; do
+            if [ -d "$candidate" ]; then
+              loaders=$candidate
+              break
+            fi
+          done
+          if [ -z "$loaders" ]; then
+            echo "::error::bundled gdk-pixbuf loader directory not found"
+            exit 1
+          fi
+          cache=$(mktemp)
+          GDK_PIXBUF_MODULEDIR="$loaders" "$bin/gdk-pixbuf-query-loaders" > "$cache"
+          grep -q "libpixbufloader.*svg" "$cache" || {
+            echo "::error::the SVG gdk-pixbuf loader was not discovered"
+            rm -f "$cache"
+            exit 1
+          }
+          grep -qF "$loaders/" "$cache" || {
+            echo "::error::the gdk-pixbuf cache does not use the bundled loaders"
+            rm -f "$cache"
+            exit 1
+          }
+          if grep -E -e '/opt/homebrew/' -e '/usr/local/' -e '/Users/' "$cache"; then
+            echo "::error::the gdk-pixbuf cache references the build machine"
+            rm -f "$cache"
+            exit 1
+          fi
+          rm -f "$cache"
 
       - name: Archive Applications/GTKWave.app
         run: |

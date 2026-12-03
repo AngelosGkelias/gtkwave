@@ -9,8 +9,8 @@
 
 #include "globals.h"
 #include <config.h>
-#include "gtk23compat.h"
 #include <gtk/gtk.h>
+#include <adwaita.h>
 #include "menu.h"
 #include "debug.h"
 #include "pixmaps.h"
@@ -21,30 +21,31 @@
 
 #else
 
-static void ok_callback(GtkWidget *widget, GtkWidget *nothing)
+static void simplereq_response(GObject *source, GAsyncResult *result, gpointer user_data)
 {
-    (void)widget;
-    (void)nothing;
+    AdwMessageDialog *dialog = ADW_MESSAGE_DIALOG(source);
+    const char *response;
+    gboolean ok;
 
-    DEBUG(printf("OK\n"));
-    wave_gtk_grab_remove(GLOBALS->window_simplereq_c_9);
-    gtk_widget_destroy(GLOBALS->window_simplereq_c_9);
-    GLOBALS->window_simplereq_c_9 = NULL;
+    (void)user_data;
+
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    response = adw_message_dialog_choose_finish(dialog, result);
+    G_GNUC_END_IGNORE_DEPRECATIONS
+
+    ok = (g_strcmp0(response, "ok") == 0);
+
+    if (GLOBALS->window_simplereq_c_9 == GTK_WIDGET(dialog))
+        GLOBALS->window_simplereq_c_9 = NULL;
+
+    if (ok) {
+        DEBUG(printf("OK\n"));
+    } else {
+        DEBUG(printf("Cancel\n"));
+    }
+
     if (GLOBALS->cleanup)
-        GLOBALS->cleanup(NULL, (gpointer)1);
-}
-
-static void destroy_callback(GtkWidget *widget, GtkWidget *nothing)
-{
-    (void)widget;
-    (void)nothing;
-
-    DEBUG(printf("Cancel\n"));
-    wave_gtk_grab_remove(GLOBALS->window_simplereq_c_9);
-    gtk_widget_destroy(GLOBALS->window_simplereq_c_9);
-    GLOBALS->window_simplereq_c_9 = NULL;
-    if (GLOBALS->cleanup)
-        GLOBALS->cleanup(NULL, NULL);
+        GLOBALS->cleanup(NULL, ok ? (gpointer)1 : NULL);
 }
 #endif
 
@@ -56,25 +57,15 @@ void simplereqbox(const char *title,
                   GCallback func,
                   int is_alert)
 {
-#ifndef MAC_INTEGRATION
-    GtkWidget *vbox, *hbox;
-    GtkWidget *button1, *button2;
-    GtkWidget *label, *separator;
-    GtkWidget *pixmapwid1;
-#else
+#ifdef MAC_INTEGRATION
     (void)width;
+    (void)is_alert;
 #endif
 
     if (GLOBALS->window_simplereq_c_9)
-        return; /* only should happen with GtkPlug */
+        return; /* only should happen with a still-open requester */
 
     GLOBALS->cleanup = WAVE_GTK_SFUNCAST(func);
-
-    /* fix problem where ungrab doesn't occur if button pressed + simultaneous accelerator key
-     * occurs */
-    if (GLOBALS->in_button_press_wavewindow_c_1) {
-        XXX_gdk_pointer_ungrab(GDK_CURRENT_TIME);
-    }
 
     if (GLOBALS->wave_script_args) {
         if (GLOBALS->cleanup)
@@ -99,65 +90,31 @@ void simplereqbox(const char *title,
             break;
     }
 #else
+    {
+        GtkWindow *parent = (GLOBALS->mainwindow && GTK_IS_WINDOW(GLOBALS->mainwindow))
+                                ? GTK_WINDOW(GLOBALS->mainwindow)
+                                : NULL;
+        AdwMessageDialog *dialog;
 
-    /* create a new modal window */
-    GLOBALS->window_simplereq_c_9 =
-        gtk_window_new(GLOBALS->disable_window_manager ? GTK_WINDOW_POPUP : GTK_WINDOW_TOPLEVEL);
-    install_focus_cb(GLOBALS->window_simplereq_c_9,
-                     ((char *)&GLOBALS->window_simplereq_c_9) - ((char *)GLOBALS));
+        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+        dialog = ADW_MESSAGE_DIALOG(adw_message_dialog_new(parent, title, default_text));
 
-    gtk_window_set_transient_for(GTK_WINDOW(GLOBALS->window_simplereq_c_9),
-                                 GTK_WINDOW(GLOBALS->mainwindow));
-    gtk_widget_set_size_request(GTK_WIDGET(GLOBALS->window_simplereq_c_9),
-                                width,
-                                200 - 64); /* 200 is for 128 px icon */
-    gtk_window_set_title(GTK_WINDOW(GLOBALS->window_simplereq_c_9), title);
-    gtkwave_signal_connect(GLOBALS->window_simplereq_c_9,
-                           "delete_event",
-                           (GCallback)destroy_callback,
-                           NULL);
-    gtk_window_set_resizable(GTK_WINDOW(GLOBALS->window_simplereq_c_9), FALSE);
+        adw_message_dialog_add_response(dialog, "ok", (oktext && *oktext) ? oktext : "OK");
+        adw_message_dialog_set_response_appearance(dialog, "ok", ADW_RESPONSE_SUGGESTED);
+        adw_message_dialog_set_default_response(dialog, "ok");
 
-    vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_container_add(GTK_CONTAINER(GLOBALS->window_simplereq_c_9), vbox);
-    gtk_widget_show(vbox);
+        if (canceltext) {
+            adw_message_dialog_add_response(dialog, "cancel", canceltext);
+            adw_message_dialog_set_close_response(dialog, "cancel");
+        } else {
+            /* Closing an alert behaves like its negative response. */
+            adw_message_dialog_set_close_response(dialog, "cancel");
+        }
 
-    label = gtk_label_new(default_text);
-    gtk_box_pack_start(GTK_BOX(vbox), label, TRUE, TRUE, 0);
-    gtk_widget_show(label);
+        GLOBALS->window_simplereq_c_9 = GTK_WIDGET(dialog);
 
-    pixmapwid1 = gtk_image_new_from_icon_name("dialog-warning-symbolic", GTK_ICON_SIZE_DIALOG);
-    if (is_alert) {
-        gtk_widget_show(pixmapwid1);
+        adw_message_dialog_choose(dialog, NULL, simplereq_response, NULL);
+        G_GNUC_END_IGNORE_DEPRECATIONS
     }
-    gtk_box_pack_start(GTK_BOX(vbox), pixmapwid1, TRUE, TRUE, 0);
-
-    separator = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
-    gtk_box_pack_start(GTK_BOX(vbox), separator, FALSE, TRUE, 0);
-    gtk_widget_show(separator);
-
-    hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 1);
-    gtk_box_pack_start(GTK_BOX(vbox), hbox, TRUE, TRUE, 0);
-    gtk_widget_show(hbox);
-
-    button1 = gtk_button_new_with_label(oktext);
-    gtk_widget_set_size_request(button1, 100, -1);
-    gtkwave_signal_connect(button1, "clicked", G_CALLBACK(ok_callback), NULL);
-    gtk_widget_show(button1);
-    gtk_box_pack_start(GTK_BOX(hbox), button1, TRUE, TRUE, 0);
-    gtk_widget_set_can_default(button1, TRUE);
-    gtkwave_signal_connect_object(button1, "realize", (GCallback)gtk_widget_grab_default, button1);
-
-    if (canceltext) {
-        button2 = gtk_button_new_with_label(canceltext);
-        gtk_widget_set_size_request(button2, 100, -1);
-        gtkwave_signal_connect(button2, "clicked", G_CALLBACK(destroy_callback), NULL);
-        gtk_widget_set_can_default(button2, TRUE);
-        gtk_widget_show(button2);
-        gtk_box_pack_end(GTK_BOX(hbox), button2, TRUE, TRUE, 0);
-    }
-
-    gtk_widget_show(GLOBALS->window_simplereq_c_9);
-    wave_gtk_grab_add(GLOBALS->window_simplereq_c_9);
 #endif
 }

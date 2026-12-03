@@ -696,7 +696,7 @@ static void widget_ungrab_destroy(GtkWidget **wp)
 {
     if (*wp) {
         wave_gtk_grab_remove(*wp);
-        gtk_widget_destroy(*wp);
+        XXX_gtk_widget_destroy(*wp);
         *wp = NULL;
     }
 }
@@ -704,7 +704,7 @@ static void widget_ungrab_destroy(GtkWidget **wp)
 static void widget_only_destroy(GtkWidget **wp)
 {
     if (*wp) {
-        gtk_widget_destroy(*wp);
+        XXX_gtk_widget_destroy(*wp);
         *wp = NULL;
     }
 }
@@ -870,10 +870,14 @@ void reload_into_new_context_2(void)
         if (hadj)
             tree_hadj_value = gtk_adjustment_get_value(hadj);
 
+#if GTK_CHECK_VERSION(4, 0, 0)
+        tree_frame_y = gtk_widget_get_height(GLOBALS->gtk2_tree_frame);
+#else
         GtkAllocation allocation;
         gtk_widget_get_allocation(GLOBALS->gtk2_tree_frame, &allocation);
         /* tree_frame_x = allocation.width; */ /* scan-build */
         tree_frame_y = allocation.height;
+#endif
 
         /* lower signal set */
         vadj = gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(GLOBALS->dnd_sigview));
@@ -986,6 +990,11 @@ void reload_into_new_context_2(void)
     new_globals->ignore_savefile_size = 1; /* to keep window from resizing/jumping */
 
     new_globals->color_theme = g_object_ref(GLOBALS->color_theme);
+
+    /* pixmaps.c: the hierarchy icon table is shared by all contexts and lives
+     * outside the context allocator, so hand it over instead of letting the
+     * fresh context start with NULL (which aborts icon repopulation). */
+    new_globals->hierarchy_icons = GLOBALS->hierarchy_icons;
 
     new_globals->autoname_bundles = GLOBALS->autoname_bundles;
     new_globals->autocoalesce = GLOBALS->autocoalesce;
@@ -1216,7 +1225,7 @@ void reload_into_new_context_2(void)
     if (GLOBALS->mouseover_mouseover_c_1) /* mouseover regenerates as the pointer moves so no real
                                              context lost */
     {
-        gtk_widget_destroy(GLOBALS->mouseover_mouseover_c_1);
+        XXX_gtk_widget_destroy(GLOBALS->mouseover_mouseover_c_1);
         GLOBALS->mouseover_mouseover_c_1 = NULL;
     }
 
@@ -1426,12 +1435,12 @@ void reload_into_new_context_2(void)
     /* Change SST - if it exists */
     /* XXX need to destroy/free the old tree widgets. */
     gint pane_pos = gtk_paned_get_position(GLOBALS->sst_vpaned);
-    gtk_widget_hide(GLOBALS->expanderwindow);
-    gtk_container_remove(GTK_CONTAINER(GLOBALS->expanderwindow), GLOBALS->sstpane);
+    gtk_widget_set_visible(GLOBALS->expanderwindow, FALSE);
+    XXX_gtk_container_remove(GLOBALS->expanderwindow, GLOBALS->sstpane);
     GLOBALS->sstpane = treeboxframe("SST");
-    gtk_container_add(GTK_CONTAINER(GLOBALS->expanderwindow), GLOBALS->sstpane);
+    XXX_gtk_container_add(GLOBALS->expanderwindow, GLOBALS->sstpane);
     gtk_paned_set_position(GLOBALS->sst_vpaned, pane_pos);
-    gtk_widget_show(GLOBALS->expanderwindow);
+    gtk_widget_set_visible(GLOBALS->expanderwindow, TRUE);
     if (GLOBALS->dnd_sigview) {
         dnd_setup(GLOBALS->dnd_sigview, FALSE);
     }
@@ -1441,8 +1450,13 @@ void reload_into_new_context_2(void)
     }
 
     if ((GLOBALS->filter_str_treesearch_gtk2_c_1) && (GLOBALS->filter_entry)) {
+#if GTK_CHECK_VERSION(4, 0, 0)
+        gtk_editable_set_text(GTK_EDITABLE(GLOBALS->filter_entry),
+                              GLOBALS->filter_str_treesearch_gtk2_c_1);
+#else
         gtk_entry_set_text(GTK_ENTRY(GLOBALS->filter_entry),
                            GLOBALS->filter_str_treesearch_gtk2_c_1);
+#endif
         wave_regex_compile(GLOBALS->filter_str_treesearch_gtk2_c_1 +
                                GLOBALS->filter_matlen_treesearch_gtk2_c_1,
                            WAVE_REGEX_TREE);
@@ -1455,8 +1469,13 @@ void reload_into_new_context_2(void)
         GLOBALS->is_gtkw_save_file = is_gtkw_save_file_cached;
     }
 
+#if GTK_CHECK_VERSION(4, 0, 0)
+    GLOBALS->wavewidth = gtk_widget_get_width(GTK_WIDGET(GLOBALS->wavearea));
+    GLOBALS->waveheight = gtk_widget_get_height(GTK_WIDGET(GLOBALS->wavearea));
+#else
     GLOBALS->wavewidth = gtk_widget_get_allocated_width(GTK_WIDGET(GLOBALS->wavearea));
     GLOBALS->waveheight = gtk_widget_get_allocated_height(GTK_WIDGET(GLOBALS->wavearea));
+#endif
     calczoom(GLOBALS->tims.zoom);
 
     /* again doing this here (read_save_helper does it) seems to be necessary in order to keep
@@ -1618,7 +1637,7 @@ void free_and_destroy_page_context(void)
     if (GLOBALS->mouseover_mouseover_c_1) /* mouseover regenerates as the pointer moves so no real
                                              context lost */
     {
-        gtk_widget_destroy(GLOBALS->mouseover_mouseover_c_1);
+        XXX_gtk_widget_destroy(GLOBALS->mouseover_mouseover_c_1);
         GLOBALS->mouseover_mouseover_c_1 = NULL;
     }
 
@@ -1670,96 +1689,138 @@ void dead_context_sweep(void)
 /*
  * focus directed context switching of GLOBALS in multiple tabs mode
  */
+static void context_swap_to_window(GtkWindow *w, void *data)
+{
+    if (ignore_context_swap()) /* block context swap if explicitly directed (e.g., during loading)
+                                */
+    {
+        return;
+    }
+
+    if (GLOBALS->num_notebook_pages >= 2) {
+        unsigned int i;
+        void **vp;
+        GtkWindow *wcmp;
+
+        for (i = 0; i < GLOBALS->num_notebook_pages; i++) {
+            struct Global *test_g = (*GLOBALS->contexts)[i];
+
+            vp = (void **)(((char *)test_g) + (intptr_t)data);
+            wcmp = (GtkWindow *)(*vp);
+
+            if (wcmp != NULL) {
+                if (wcmp == w) {
+                    if (i != GLOBALS->this_context_page) {
+                        struct Global *g_old = GLOBALS;
+
+                        /* printf("Switching to: %d %08x\n", i, GTK_WINDOW(wcmp)); */
+
+                        set_GLOBALS((*GLOBALS->contexts)[i]);
+
+                        GLOBALS->autoname_bundles = g_old->autoname_bundles;
+                        GLOBALS->autocoalesce_reversal = g_old->autocoalesce_reversal;
+                        GLOBALS->autocoalesce = g_old->autocoalesce;
+                        GLOBALS->wave_scrolling = g_old->wave_scrolling;
+                        GLOBALS->constant_marker_update = g_old->constant_marker_update;
+                        GLOBALS->do_zoom_center = g_old->do_zoom_center;
+                        GLOBALS->use_roundcaps = g_old->use_roundcaps;
+                        GLOBALS->do_resize_signals = g_old->do_resize_signals;
+                        GLOBALS->initial_signal_window_width = g_old->initial_signal_window_width;
+                        GLOBALS->use_full_precision = g_old->use_full_precision;
+                        GLOBALS->show_base = g_old->show_base;
+                        GLOBALS->display_grid = g_old->display_grid;
+                        GLOBALS->fullscreen = g_old->fullscreen;
+                        GLOBALS->show_toolbar = g_old->show_toolbar;
+                        GLOBALS->time_box = g_old->time_box;
+                        GLOBALS->highlight_wavewindow = g_old->highlight_wavewindow;
+                        GLOBALS->fill_waveform = g_old->fill_waveform;
+                        GLOBALS->lz_removal = g_old->lz_removal;
+                        GLOBALS->disable_mouseover = g_old->disable_mouseover;
+                        GLOBALS->clipboard_mouseover = g_old->clipboard_mouseover;
+                        GLOBALS->keep_xz_colors = g_old->keep_xz_colors;
+                        GLOBALS->zoom_pow10_snap = g_old->zoom_pow10_snap;
+
+                        GLOBALS->scale_to_time_dimension = g_old->scale_to_time_dimension;
+
+                        GLOBALS->ignore_savefile_pane_pos = g_old->ignore_savefile_pane_pos;
+                        GLOBALS->ignore_savefile_pos = g_old->ignore_savefile_pos;
+                        GLOBALS->ignore_savefile_size = g_old->ignore_savefile_size;
+
+                        GLOBALS->hier_ignore_escapes = g_old->hier_ignore_escapes;
+                        GLOBALS->sst_dbl_action_type = g_old->sst_dbl_action_type;
+                        GLOBALS->use_gestures = g_old->use_gestures;
+                        GLOBALS->use_dark = g_old->use_dark;
+                        GLOBALS->save_on_exit = g_old->save_on_exit;
+                        GLOBALS->dbl_mant_dig_override = g_old->dbl_mant_dig_override;
+
+                        gtk_notebook_set_current_page(GTK_NOTEBOOK(GLOBALS->notebook),
+                                                      GLOBALS->this_context_page);
+                    }
+
+                    return;
+                }
+            }
+        }
+    }
+}
+
+#if GTK_CHECK_VERSION(4, 0, 0)
+static void context_swapper_focus(GtkEventControllerFocus *controller, gpointer data)
+{
+    GtkWidget *w = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller));
+
+    if (GTK_IS_WINDOW(w))
+        context_swap_to_window(GTK_WINDOW(w), data);
+}
+
+static void context_swapper_motion(GtkEventControllerMotion *controller,
+                                   gdouble x,
+                                   gdouble y,
+                                   gpointer data)
+{
+    GtkWidget *w = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller));
+
+    (void)x;
+    (void)y;
+
+    if (GTK_IS_WINDOW(w))
+        context_swap_to_window(GTK_WINDOW(w), data);
+}
+#else
 static gint context_swapper(GtkWindow *w, GdkEvent *event, void *data)
 {
-    GdkEventType type;
-
     if (ignore_context_swap()) /* block context swap if explicitly directed (e.g., during loading)
                                 */
     {
         return (FALSE);
     }
 
-    type = event->type;
+    /* printf("Window: %08x GtkEvent: %08x gpointer: %08x, type: %d\n", w, event, data,
+     * event->type); */
 
-    /* printf("Window: %08x GtkEvent: %08x gpointer: %08x, type: %d\n", w, event, data, type); */
-
-    if (type == GDK_ENTER_NOTIFY || type == GDK_FOCUS_CHANGE) {
-        if (GLOBALS->num_notebook_pages >= 2) {
-            unsigned int i;
-            void **vp;
-            GtkWindow *wcmp;
-
-            for (i = 0; i < GLOBALS->num_notebook_pages; i++) {
-                struct Global *test_g = (*GLOBALS->contexts)[i];
-
-                vp = (void **)(((char *)test_g) + (intptr_t)data);
-                wcmp = (GtkWindow *)(*vp);
-
-                if (wcmp != NULL) {
-                    if (wcmp == w) {
-                        if (i != GLOBALS->this_context_page) {
-                            struct Global *g_old = GLOBALS;
-
-                            /* printf("Switching to: %d %08x\n", i, GTK_WINDOW(wcmp)); */
-
-                            set_GLOBALS((*GLOBALS->contexts)[i]);
-
-                            GLOBALS->autoname_bundles = g_old->autoname_bundles;
-                            GLOBALS->autocoalesce_reversal = g_old->autocoalesce_reversal;
-                            GLOBALS->autocoalesce = g_old->autocoalesce;
-                            GLOBALS->wave_scrolling = g_old->wave_scrolling;
-                            GLOBALS->constant_marker_update = g_old->constant_marker_update;
-                            GLOBALS->do_zoom_center = g_old->do_zoom_center;
-                            GLOBALS->use_roundcaps = g_old->use_roundcaps;
-                            GLOBALS->do_resize_signals = g_old->do_resize_signals;
-                            GLOBALS->initial_signal_window_width =
-                                g_old->initial_signal_window_width;
-                            GLOBALS->use_full_precision = g_old->use_full_precision;
-                            GLOBALS->show_base = g_old->show_base;
-                            GLOBALS->display_grid = g_old->display_grid;
-                            GLOBALS->fullscreen = g_old->fullscreen;
-                            GLOBALS->show_toolbar = g_old->show_toolbar;
-                            GLOBALS->time_box = g_old->time_box;
-                            GLOBALS->highlight_wavewindow = g_old->highlight_wavewindow;
-                            GLOBALS->fill_waveform = g_old->fill_waveform;
-                            GLOBALS->lz_removal = g_old->lz_removal;
-                            GLOBALS->disable_mouseover = g_old->disable_mouseover;
-                            GLOBALS->clipboard_mouseover = g_old->clipboard_mouseover;
-                            GLOBALS->keep_xz_colors = g_old->keep_xz_colors;
-                            GLOBALS->zoom_pow10_snap = g_old->zoom_pow10_snap;
-
-                            GLOBALS->scale_to_time_dimension = g_old->scale_to_time_dimension;
-
-                            GLOBALS->ignore_savefile_pane_pos = g_old->ignore_savefile_pane_pos;
-                            GLOBALS->ignore_savefile_pos = g_old->ignore_savefile_pos;
-                            GLOBALS->ignore_savefile_size = g_old->ignore_savefile_size;
-
-                            GLOBALS->hier_ignore_escapes = g_old->hier_ignore_escapes;
-                            GLOBALS->sst_dbl_action_type = g_old->sst_dbl_action_type;
-                            GLOBALS->use_gestures = g_old->use_gestures;
-                            GLOBALS->use_dark = g_old->use_dark;
-                            GLOBALS->save_on_exit = g_old->save_on_exit;
-                            GLOBALS->dbl_mant_dig_override = g_old->dbl_mant_dig_override;
-
-                            gtk_notebook_set_current_page(GTK_NOTEBOOK(GLOBALS->notebook),
-                                                          GLOBALS->this_context_page);
-                        }
-
-                        return (FALSE);
-                    }
-                }
-            }
-        }
+    if (event->type == GDK_ENTER_NOTIFY || event->type == GDK_FOCUS_CHANGE) {
+        context_swap_to_window(w, data);
     }
 
     return (FALSE);
 }
+#endif
 
 void install_focus_cb(GtkWidget *w, intptr_t ptr_offset)
 {
+#if GTK_CHECK_VERSION(4, 0, 0)
+    GtkEventController *focus = gtk_event_controller_focus_new();
+    GtkEventController *motion = gtk_event_controller_motion_new();
+
+    g_signal_connect(focus, "enter", G_CALLBACK(context_swapper_focus), (void *)ptr_offset);
+    g_signal_connect(motion, "enter", G_CALLBACK(context_swapper_motion), (void *)ptr_offset);
+
+    gtk_widget_add_controller(w, focus);
+    gtk_widget_add_controller(w, motion);
+#else
     g_signal_connect(w, "enter_notify_event", G_CALLBACK(context_swapper), (void *)ptr_offset);
     g_signal_connect(w, "focus_in_event", G_CALLBACK(context_swapper), (void *)ptr_offset);
+#endif
 }
 
 /*

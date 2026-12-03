@@ -185,11 +185,15 @@ int f_dynamic_resizing(const char *str)
 
 int f_editor(const char *str)
 {
+    char *buf;
     char *path, *pathend;
 
     DEBUG(printf("f_editor(\"%s\")\n", str));
 
-    path = strchr(str, '\"');
+    /* The parser passes a const buffer but the quoted editor name has to be
+     * terminated in place, so work on a copy. */
+    buf = strdup_2(str);
+    path = strchr(buf, '\"');
     if (path) {
         path++;
         if (*path) {
@@ -202,6 +206,7 @@ int f_editor(const char *str)
             }
         }
     }
+    free_2(buf);
 
     return (0);
 }
@@ -677,7 +682,8 @@ int rc_compare(const void *v1, const void *v2)
 static void parse_color(const char *str, const char *property)
 {
     GwColor color;
-    if (gw_color_init_from_x11_name(&color, str) || gw_color_init_from_hex(&color, str)) {
+    const char *hex = (str[0] == '#') ? str + 1 : str; /* accept both RRGGBB and #RRGGBB */
+    if (gw_color_init_from_x11_name(&color, str) || gw_color_init_from_hex(&color, hex)) {
         g_object_set(GLOBALS->color_theme, property, &color, NULL);
 
     } else {

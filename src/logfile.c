@@ -38,10 +38,7 @@ struct logfile_instance_t
 
 #define log_collection (*((struct logfile_instance_t **)GLOBALS->logfiles))
 
-/* Add some text to our text widget - this is a callback that is invoked
-when our window is realized. We could also force our window to be
-realized with gtk_widget_realize, but it would have to be part of
-a hierarchy first */
+/* Add some text to our text widget. */
 
 void log_text(GtkWidget *text, void *font, const char *str)
 {
@@ -68,14 +65,6 @@ void log_text_bold(GtkWidget *text, void *font, const char *str)
                                      GLOBALS->mono_tag_logfile_c_1,
                                      GLOBALS->size_tag_logfile_c_1,
                                      NULL);
-}
-
-static void log_realize_text(GtkWidget *text, gpointer data)
-{
-    (void)text;
-    (void)data;
-
-    /* nothing for now */
 }
 
 static void center_op(void)
@@ -112,14 +101,26 @@ static void center_op(void)
                           "value_changed"); /* force zoom update */
 }
 
-static gboolean button_release_event(GtkWidget *text, GdkEventButton *event)
+static gboolean button_release_event(GtkEventControllerLegacy *controller,
+                                     GdkEvent *event,
+                                     gpointer data)
 {
-    (void)event;
+    (void)data;
 
+    if (gdk_event_get_event_type(event) != GDK_BUTTON_RELEASE ||
+        gdk_button_event_get_button(event) != GDK_BUTTON_PRIMARY) {
+        return (FALSE);
+    }
+
+    GtkWidget *text = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller));
     gchar *sel;
 
     GtkTextIter start;
     GtkTextIter end;
+
+    if (!text) {
+        return (FALSE);
+    }
 
     if (gtk_text_buffer_get_selection_bounds(gtk_text_view_get_buffer(GTK_TEXT_VIEW(text)),
                                              &start,
@@ -169,7 +170,8 @@ static gboolean button_release_event(GtkWidget *text, GdkEventButton *event)
                         sprintf(sel2, "%s%c", sel, (unsigned char)gch);
                     }
 
-                    GwTimeDimension time_dimension = gw_dump_file_get_time_dimension(GLOBALS->dump_file);
+                    GwTimeDimension time_dimension =
+                        gw_dump_file_get_time_dimension(GLOBALS->dump_file);
 
                     tm = unformat_time(sel2 ? sel2 : sel, time_dimension);
                     if ((tm >= GLOBALS->tims.first) && (tm <= GLOBALS->tims.last)) {
@@ -194,7 +196,7 @@ static gboolean button_release_event(GtkWidget *text, GdkEventButton *event)
         }
     }
 
-    return (FALSE); /* call remaining handlers... */
+    return (FALSE); /* let the text view finish handling the release */
 }
 
 /* Create a scrolled text area that displays a "message" */
@@ -227,22 +229,22 @@ static GtkWidget *create_log_text(GtkWidget **textpnt)
                                    NULL);
 
     *textpnt = text;
-    gtk_widget_set_size_request(GTK_WIDGET(text), 100, 100);
+    gtk_widget_set_size_request(text, 100, 100);
     gtk_text_view_set_editable(GTK_TEXT_VIEW(text), TRUE);
-    gtk_widget_show(text);
 
-    scrolled_window = gtk_scrolled_window_new(NULL, NULL);
+    scrolled_window = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled_window),
                                    GTK_POLICY_AUTOMATIC,
                                    GTK_POLICY_AUTOMATIC);
-    gtk_container_add(GTK_CONTAINER(scrolled_window), text);
-    gtk_container_set_border_width(GTK_CONTAINER(scrolled_window), 5);
-    gtk_widget_show(scrolled_window);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled_window), text);
+    gtk_widget_set_margin_start(scrolled_window, 5);
+    gtk_widget_set_margin_end(scrolled_window, 5);
+    gtk_widget_set_margin_top(scrolled_window, 5);
+    gtk_widget_set_margin_bottom(scrolled_window, 5);
 
-    /* Add a handler to put a message in the text widget when it is realized */
-    g_signal_connect(text, "realize", G_CALLBACK(log_realize_text), NULL);
-
-    g_signal_connect(text, "button_release_event", G_CALLBACK(button_release_event), NULL);
+    GtkEventController *controller = gtk_event_controller_legacy_new();
+    g_signal_connect(controller, "event", G_CALLBACK(button_release_event), NULL);
+    gtk_widget_add_controller(text, controller);
 
     gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(text), GTK_WRAP_CHAR);
     return (scrolled_window);
@@ -250,10 +252,8 @@ static GtkWidget *create_log_text(GtkWidget **textpnt)
 
 /***********************************************************************************/
 
-static void ok_callback(GtkWidget *widget, GtkWidget *cached_window)
+static void forget_logfile_window(GtkWidget *cached_window)
 {
-    (void)widget;
-
     struct logfile_instance_t *l = log_collection;
     struct logfile_instance_t *lprev = NULL;
 
@@ -272,16 +272,24 @@ static void ok_callback(GtkWidget *widget, GtkWidget *cached_window)
         lprev = l;
         l = l->next;
     }
-
-    DEBUG(printf("OK\n"));
-    gtk_widget_destroy(cached_window);
 }
 
-static void destroy_callback(GtkWidget *widget, GtkWidget *cached_window)
+static void ok_callback(GtkWidget *widget, GtkWidget *cached_window)
 {
-    (void)cached_window;
+    (void)widget;
 
-    ok_callback(widget, widget);
+    DEBUG(printf("OK\n"));
+    forget_logfile_window(cached_window);
+    gtk_window_destroy(GTK_WINDOW(cached_window));
+}
+
+static gboolean close_request_callback(GtkWindow *window, gpointer data)
+{
+    (void)data;
+
+    /* GTK4 destroys the window after the handler returns FALSE. */
+    forget_logfile_window(GTK_WIDGET(window));
+    return (FALSE);
 }
 
 void logbox(const char *title, int width, const char *default_text)
@@ -307,59 +315,47 @@ void logbox(const char *title, int width, const char *default_text)
         return;
     }
 
-    /* fix problem where ungrab doesn't occur if button pressed + simultaneous accelerator key
-     * occurs */
-    if (GLOBALS->in_button_press_wavewindow_c_1) {
-        XXX_gdk_pointer_ungrab(GDK_CURRENT_TIME);
-    }
-
-    /* nothing */
-
     /* create a new nonmodal window */
-    window =
-        gtk_window_new(GLOBALS->disable_window_manager ? GTK_WINDOW_POPUP : GTK_WINDOW_TOPLEVEL);
+    window = gtk_window_new();
+    if (GLOBALS->disable_window_manager)
+        gtk_window_set_decorated(GTK_WINDOW(window), FALSE);
     if (GLOBALS->use_big_fonts || GLOBALS->fontname_logfile) {
-        gtk_widget_set_size_request(GTK_WIDGET(window), width * 1.8, 600);
+        gtk_window_set_default_size(GTK_WINDOW(window), (int)(width * 1.8), 600);
     } else {
-        gtk_widget_set_size_request(GTK_WIDGET(window), width, 400);
+        gtk_window_set_default_size(GTK_WINDOW(window), width, 400);
     }
     gtk_window_set_title(GTK_WINDOW(window), title);
 
-    g_signal_connect(window, "delete_event", (GCallback)destroy_callback, window);
+    g_signal_connect(window, "close-request", G_CALLBACK(close_request_callback), window);
 
     vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_container_add(GTK_CONTAINER(window), vbox);
-    gtk_widget_show(vbox);
+    gtk_window_set_child(GTK_WINDOW(window), vbox);
 
     label = gtk_label_new(default_text);
-    gtk_box_pack_start(GTK_BOX(vbox), label, FALSE, FALSE, 0);
-    gtk_widget_show(label);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
+    gtk_box_append(GTK_BOX(vbox), label);
 
     separator = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
-    gtk_box_pack_start(GTK_BOX(vbox), separator, FALSE, TRUE, 0);
-    gtk_widget_show(separator);
+    gtk_box_append(GTK_BOX(vbox), separator);
 
     ctext = create_log_text(&text);
-    gtk_box_pack_start(GTK_BOX(vbox), ctext, TRUE, TRUE, 0);
-    gtk_widget_show(ctext);
+    gtk_widget_set_vexpand(ctext, TRUE);
+    gtk_box_append(GTK_BOX(vbox), ctext);
 
     separator = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
-    gtk_box_pack_start(GTK_BOX(vbox), separator, FALSE, TRUE, 0);
-    gtk_widget_show(separator);
+    gtk_box_append(GTK_BOX(vbox), separator);
 
     hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 1);
-    gtk_box_pack_start(GTK_BOX(vbox), hbox, FALSE, FALSE, 0);
-    gtk_widget_show(hbox);
+    gtk_box_append(GTK_BOX(vbox), hbox);
 
     button1 = gtk_button_new_with_label("Close Logfile");
     gtk_widget_set_size_request(button1, 100, -1);
     g_signal_connect(button1, "clicked", G_CALLBACK(ok_callback), window);
-    gtk_widget_show(button1);
-    gtk_box_pack_start(GTK_BOX(hbox), button1, TRUE, TRUE, 0);
-    gtk_widget_set_can_default(button1, TRUE);
-    g_signal_connect_swapped(button1, "realize", (GCallback)gtk_widget_grab_default, button1);
+    gtk_widget_set_hexpand(button1, TRUE);
+    gtk_box_append(GTK_BOX(hbox), button1);
+    gtk_window_set_default_widget(GTK_WINDOW(window), button1);
 
-    gtk_widget_show(window);
+    gtk_window_present(GTK_WINDOW(window));
 
     log_text_bold(text, NULL, "Click-select");
     log_text(text, NULL, " on numbers to jump to that time value in the wave viewer.\n");

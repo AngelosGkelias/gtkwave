@@ -11,44 +11,77 @@
 #include <config.h>
 #include "pixmaps.h"
 
+/*
+ * GTK4 removed gtk_icon_theme_load_icon().  Look the icon up the modern way
+ * and decode the resolved icon file into the GdkPixbuf the tree store still
+ * expects.  GtkIconPaintable may be backed by a GResource, so read through
+ * GFile rather than assuming a filesystem path.
+ */
+static GdkPixbuf *load_icon(GtkIconTheme *theme, const char *name)
+{
+    GtkIconPaintable *icon =
+        gtk_icon_theme_lookup_icon(theme, name, NULL, 16, 1, GTK_TEXT_DIR_NONE, 0);
+    GdkPixbuf *pixbuf = NULL;
+
+    if (icon) {
+        GFile *file = gtk_icon_paintable_get_file(icon);
+        if (file) {
+            GFileInputStream *stream = g_file_read(file, NULL, NULL);
+            if (stream) {
+                pixbuf = gdk_pixbuf_new_from_stream(G_INPUT_STREAM(stream), NULL, NULL);
+                g_object_unref(stream);
+            }
+        }
+        g_object_unref(icon);
+    }
+
+    return pixbuf;
+}
+
 GwHierarchyIcons *gw_hierarchy_icons_new(void)
 {
     GwHierarchyIcons *self = g_new0(GwHierarchyIcons, 1);
+    GdkDisplay *display = gdk_display_get_default();
+    GtkIconTheme *theme =
+        display ? gtk_icon_theme_get_for_display(display) : gtk_icon_theme_new();
 
-    GtkIconTheme *theme = gtk_icon_theme_get_default();
-    gtk_icon_theme_add_resource_path (theme, "/io/github/gtkwave/GTKWave/icons");
+    gtk_icon_theme_add_resource_path(theme, "/io/github/gtkwave/GTKWave/icons");
 
     /* Verilog */
-    self->module = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-module", 16, 0, NULL);
-    self->task = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-task", 16, 0, NULL);
-    self->function = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-function", 16, 0, NULL);
-    self->begin = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-begin", 16, 0, NULL);
-    self->fork = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-fork", 16, 0, NULL);
+    self->module = load_icon(theme, "gtkwave-hierarchy-module");
+    self->task = load_icon(theme, "gtkwave-hierarchy-task");
+    self->function = load_icon(theme, "gtkwave-hierarchy-function");
+    self->begin = load_icon(theme, "gtkwave-hierarchy-begin");
+    self->fork = load_icon(theme, "gtkwave-hierarchy-fork");
 
     /* SV */
-    self->interface = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-interface", 16, 0, NULL);
-    self->svpackage = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-svpackage", 16, 0, NULL);
-    self->program = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-program", 16, 0, NULL);
-    self->class = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-class", 16, 0, NULL);
-    
-    /* VHDL */
-    self->design = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-design", 16, 0, NULL);
-    self->block = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-block", 16, 0, NULL);
-    self->generateif = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-generateif", 16, 0, NULL);
-    self->generatefor = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-generatefor", 16, 0, NULL);
-    self->instance = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-instance", 16, 0, NULL);
-    self->package = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-package", 16, 0, NULL);
+    self->interface = load_icon(theme, "gtkwave-hierarchy-interface");
+    self->svpackage = load_icon(theme, "gtkwave-hierarchy-svpackage");
+    self->program = load_icon(theme, "gtkwave-hierarchy-program");
+    self->class = load_icon(theme, "gtkwave-hierarchy-class");
 
-    self->signal = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-signal", 16, 0, NULL);
-    self->portin = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-portin", 16, 0, NULL);
-    self->portout = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-portout", 16, 0, NULL);
-    self->portinout = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-portinout", 16, 0, NULL);
-    self->buffer = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-buffer", 16, 0, NULL);
-    self->linkage = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-linkage", 16, 0, NULL);
+    /* VHDL */
+    self->design = load_icon(theme, "gtkwave-hierarchy-design");
+    self->block = load_icon(theme, "gtkwave-hierarchy-block");
+    self->generateif = load_icon(theme, "gtkwave-hierarchy-generateif");
+    self->generatefor = load_icon(theme, "gtkwave-hierarchy-generatefor");
+    self->instance = load_icon(theme, "gtkwave-hierarchy-instance");
+    self->package = load_icon(theme, "gtkwave-hierarchy-package");
+
+    self->signal = load_icon(theme, "gtkwave-hierarchy-signal");
+    self->portin = load_icon(theme, "gtkwave-hierarchy-portin");
+    self->portout = load_icon(theme, "gtkwave-hierarchy-portout");
+    self->portinout = load_icon(theme, "gtkwave-hierarchy-portinout");
+    self->buffer = load_icon(theme, "gtkwave-hierarchy-buffer");
+    self->linkage = load_icon(theme, "gtkwave-hierarchy-linkage");
 
     /* FSDB VHDL (on top of GHW's existing) */
-    self->record = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-record", 16, 0, NULL);
-    self->generate = gtk_icon_theme_load_icon(theme, "gtkwave-hierarchy-generate", 16, 0, NULL);
+    self->record = load_icon(theme, "gtkwave-hierarchy-record");
+    self->generate = load_icon(theme, "gtkwave-hierarchy-generate");
+
+    if (!display) {
+        g_object_unref(theme);
+    }
 
     return self;
 }

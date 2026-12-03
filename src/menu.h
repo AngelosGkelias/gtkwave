@@ -27,8 +27,9 @@
 #include "symbol.h"
 #include "main.h"
 
-void do_popup_menu(GtkWidget *my_widget, GdkEventButton *event);
-void do_sst_popup_menu(GtkWidget *my_widget, GdkEventButton *event);
+void do_popup_menu(GtkWidget *my_widget, GdkEvent *event);
+void do_sst_popup_menu(GtkWidget *my_widget, GdkEvent *event);
+void do_sst_popup_menu_at(GtkWidget *my_widget, double x, double y);
 void get_main_menu(GtkWidget *, GtkWidget **menubar);
 void menu_set_sensitive(void);
 int file_quit_cmd_callback(GtkWidget *widget, gpointer data);
@@ -72,8 +73,14 @@ GtkWidget *alt_menu_top(GtkWidget *window);
 GtkWidget *alt_menu(gtkwave_mlist_t *mi,
                     int nmenu_items,
                     GtkWidget **wlist,
-                    GtkAccelGroup *accel,
+                    gpointer accel,
                     gboolean is_menubar);
+/* GTK4 notes:
+ * - wlist is retained for source compatibility but is no longer populated.
+ * - accel is unused; keyboard shortcuts are installed by alt_menu_top().
+ * - alt_menu(..., FALSE) returns a GtkPopoverMenu, alt_menu(..., TRUE) a
+ *   GtkPopoverMenuBar.
+ */
 
 enum WV_MenuItems
 {

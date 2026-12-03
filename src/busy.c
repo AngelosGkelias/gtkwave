@@ -13,12 +13,19 @@
 
 static int inside_iteration = 0;
 
+/*
+ * GTK4 note: gtk_events_pending()/gtk_main_iteration() and the global
+ * GdkEvent handler were removed.  The main loop is now driven by GMainContext;
+ * pumping the default context is the direct replacement and keeps the busy
+ * cursor responsive while a large file is being parsed.
+ */
 void gtk_events_pending_gtk_main_iteration(void)
 {
     inside_iteration++;
 
-    while (gtk_events_pending())
-        gtk_main_iteration();
+    while (g_main_context_pending(NULL)) {
+        g_main_context_iteration(NULL, FALSE);
+    }
 
     inside_iteration--;
 }
@@ -30,52 +37,8 @@ gboolean in_main_iteration(void)
 
 gboolean ignore_context_swap(void)
 {
-    // return (GLOBALS->splash_is_loading != 0);
+    /* return (GLOBALS->splash_is_loading != 0); */
     return FALSE;
-}
-
-static void GuiDoEvent(GdkEvent *event, gpointer data)
-{
-    (void)data;
-
-    if (!GLOBALS->busy_busy_c_1) {
-        gtk_main_do_event(event);
-    } else {
-        /* filter out user input when we're "busy" */
-
-        /* originally we allowed these two sets only... */
-
-        /* usual expose events */
-        /* case GDK_CONFIGURE: */
-        /* case GDK_EXPOSE: */
-
-        /* needed to keep dnd from hanging */
-        /* case GDK_ENTER_NOTIFY: */
-        /* case GDK_LEAVE_NOTIFY: */
-        /* case GDK_FOCUS_CHANGE: */
-        /* case GDK_MAP: */
-
-        /* now it has been updated to remove keyboard/mouse input */
-
-        switch (event->type) {
-            /* more may be needed to be added in the future */
-            case GDK_MOTION_NOTIFY:
-            case GDK_BUTTON_PRESS:
-            case GDK_2BUTTON_PRESS:
-            case GDK_3BUTTON_PRESS:
-            case GDK_BUTTON_RELEASE:
-            case GDK_KEY_PRESS:
-            case GDK_KEY_RELEASE:
-            case GDK_SCROLL:
-                /* printf("event->type: %d\n", event->type); */
-                break;
-
-            default:
-                gtk_main_do_event(event);
-                /* printf("event->type: %d\n", event->type); */
-                break;
-        }
-    }
 }
 
 void gtkwave_main_iteration(void)
@@ -85,8 +48,8 @@ void gtkwave_main_iteration(void)
 
     set_window_busy(NULL);
 
-    while (gtk_events_pending()) {
-        gtk_main_iteration();
+    while (g_main_context_pending(NULL)) {
+        g_main_context_iteration(NULL, FALSE);
         if (GLOBALS != g_old) {
             /* this should never happen! */
             /* if it does, the program state is probably screwed */
@@ -106,9 +69,29 @@ void gtkwave_main_iteration(void)
 
 void init_busy(void)
 {
-    GLOBALS->busycursor_busy_c_1 = gdk_cursor_new_for_display(gdk_display_get_default(), GDK_WATCH);
+    /*
+     * GDK_WATCH no longer exists in GTK4 and GdkCursor is per-widget instead
+     * of per-GdkWindow.  The cursor is created once and installed through
+     * gtk_widget_set_cursor() below.
+     */
+    GLOBALS->busycursor_busy_c_1 = gdk_cursor_new_from_name("wait", NULL);
+    if (GLOBALS->busycursor_busy_c_1 == NULL) {
+        GLOBALS->busycursor_busy_c_1 = gdk_cursor_new_from_name("progress", NULL);
+    }
+}
 
-    gdk_event_handler_set((GdkEventFunc)GuiDoEvent, NULL, NULL);
+static GtkWidget *busy_cursor_widget = NULL;
+
+static void busy_set_cursor(GtkWidget *w, GdkCursor *cursor)
+{
+    if (w == NULL) {
+        w = GLOBALS->mainwindow;
+    }
+
+    if (w != NULL) {
+        gtk_widget_set_cursor(w, cursor);
+        busy_cursor_widget = w;
+    }
 }
 
 void set_window_busy_no_refresh(GtkWidget *w)
@@ -118,17 +101,15 @@ void set_window_busy_no_refresh(GtkWidget *w)
     /* if(GLOBALS->tree_dnd_begin) return; */
 
     if (!GLOBALS->busy_busy_c_1) {
-        if (w)
-            gdk_window_set_cursor(gtk_widget_get_window(w), GLOBALS->busycursor_busy_c_1);
-        else if (GLOBALS->mainwindow)
-            gdk_window_set_cursor(gtk_widget_get_window(GLOBALS->mainwindow),
-                                  GLOBALS->busycursor_busy_c_1);
+        busy_set_cursor(w, GLOBALS->busycursor_busy_c_1);
     }
 
     GLOBALS->busy_busy_c_1++;
 
-    for (i = 0; i < GLOBALS->num_notebook_pages; i++) {
-        (*GLOBALS->contexts)[i]->busy_busy_c_1 = GLOBALS->busy_busy_c_1;
+    if (GLOBALS->contexts != NULL) {
+        for (i = 0; i < GLOBALS->num_notebook_pages; i++) {
+            (*GLOBALS->contexts)[i]->busy_busy_c_1 = GLOBALS->busy_busy_c_1;
+        }
     }
 }
 
@@ -148,16 +129,27 @@ void set_window_idle(GtkWidget *w)
         if (GLOBALS->busy_busy_c_1 <=
             1) /* defensively, in case something causes the value to go below zero */
         {
-            if (w)
-                gdk_window_set_cursor(gtk_widget_get_window(w), NULL);
-            else if (GLOBALS->mainwindow)
-                gdk_window_set_cursor(gtk_widget_get_window(GLOBALS->mainwindow), NULL);
+            /*
+             * Reset the widget that actually received the busy cursor.  In
+             * GTK4 cursors are per-widget, so resetting only the widget passed
+             * to set_window_idle() (which is frequently NULL) would leave the
+             * old window stuck with a watch cursor forever.
+             */
+            if (busy_cursor_widget != NULL) {
+                gtk_widget_set_cursor(busy_cursor_widget, NULL);
+                busy_cursor_widget = NULL;
+            } else {
+                busy_set_cursor(w, NULL);
+                busy_cursor_widget = NULL;
+            }
         }
 
         GLOBALS->busy_busy_c_1--;
 
-        for (i = 0; i < GLOBALS->num_notebook_pages; i++) {
-            (*GLOBALS->contexts)[i]->busy_busy_c_1 = GLOBALS->busy_busy_c_1;
+        if (GLOBALS->contexts != NULL) {
+            for (i = 0; i < GLOBALS->num_notebook_pages; i++) {
+                (*GLOBALS->contexts)[i]->busy_busy_c_1 = GLOBALS->busy_busy_c_1;
+            }
         }
     }
 }

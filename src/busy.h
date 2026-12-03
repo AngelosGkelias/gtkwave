@@ -17,7 +17,7 @@
 #include <stdlib.h>
 #include "main.h"
 
-/* number of histents to create before kicking off gtk_main_iteration() checking */
+/* number of histents to create before pumping pending main-context events */
 #define WAVE_BUSY_ITER (1000)
 
 void init_busy(void);

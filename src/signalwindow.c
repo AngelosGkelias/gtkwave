@@ -48,16 +48,67 @@ void dnd_error(void)
 /**************************************************************************/
 /***  standard click routines turned on with "use_standard_clicking"=1  ***/
 
+/* Mouseover coordinates are tracked by an event controller on the signal
+ * list.  They are widget-local, which is what both the row hit test and
+ * mouseover_place() expect.  Polling the pointer on the toplevel surface would
+ * mix coordinate spaces: the signal pane is offset by the SST pane, so SST
+ * hover could be mistaken for signal hover. */
+static gboolean signalarea_pointer_inside = FALSE;
+static gdouble signalarea_pointer_x = 0.0;
+static gdouble signalarea_pointer_y = 0.0;
+
+static void signalarea_pointer_update(gdouble x, gdouble y)
+{
+    signalarea_pointer_inside = TRUE;
+    signalarea_pointer_x = x;
+    signalarea_pointer_y = y;
+
+    GLOBALS->cached_mouseover_x = (gint)x;
+    GLOBALS->cached_mouseover_y = (gint)y;
+}
+
+static void signalarea_enter_event(GtkEventControllerMotion *controller,
+                                   gdouble x,
+                                   gdouble y,
+                                   gpointer data)
+{
+    (void)controller;
+    (void)data;
+
+    signalarea_pointer_update(x, y);
+}
+
+static void signalarea_motion_event(GtkEventControllerMotion *controller,
+                                    gdouble x,
+                                    gdouble y,
+                                    gpointer data)
+{
+    (void)controller;
+    (void)data;
+
+    signalarea_pointer_update(x, y);
+}
+
+static void signalarea_leave_event(GtkEventControllerMotion *controller, gpointer data)
+{
+    (void)controller;
+    (void)data;
+
+    signalarea_pointer_inside = FALSE;
+    GLOBALS->mouseover_counter = 0;
+
+    /* Don't leave a stale preview popover floating over the SST or waveform
+     * panes after the pointer leaves the signal list. */
+    move_mouseover_sigs(NULL, 0, 0, GW_TIME_CONSTANT(0));
+}
+
 static gboolean mouseover_timer(gpointer dummy)
 {
     (void)dummy;
 
     static gboolean run_once = FALSE;
     gdouble x, y;
-    GdkModifierType state;
     GwTrace t_trans;
-
-    gint xi, yi;
 
     if (GLOBALS->button2_debounce_flag) {
         GLOBALS->button2_debounce_flag = 0;
@@ -101,29 +152,37 @@ static gboolean mouseover_timer(gpointer dummy)
         return (TRUE);
     }
 
-    if ((!GLOBALS->signalarea) || (!gtk_widget_get_window(GLOBALS->signalarea))) {
+    if ((!GLOBALS->signalarea) || (!gtk_widget_get_mapped(GLOBALS->signalarea))) {
         return (TRUE);
     }
 
     if (GLOBALS->mouseover_counter < 0)
         return (TRUE); /* mouseover is up in wave window so don't bother */
 
-    WAVE_GDK_GET_POINTER(gtk_widget_get_window(GLOBALS->signalarea), &x, &y, &xi, &yi, &state);
-    WAVE_GDK_GET_POINTER_COPY;
+    if (!signalarea_pointer_inside) {
+        move_mouseover_sigs(NULL, 0, 0, GW_TIME_CONSTANT(0));
+        GLOBALS->mouseover_counter = 0;
+        return (TRUE);
+    }
+
+    x = signalarea_pointer_x;
+    y = signalarea_pointer_y;
+
+    GLOBALS->cached_mouseover_x = (gint)x;
+    GLOBALS->cached_mouseover_y = (gint)y;
 
     GLOBALS->mouseover_counter = MIN(GLOBALS->mouseover_counter + 1, 10);
 
-    GtkAllocation s_allocation;
-    gtk_widget_get_allocation(GLOBALS->signalarea, &s_allocation);
+    const gint s_width = gtk_widget_get_width(GLOBALS->signalarea);
+    const gint s_height = gtk_widget_get_height(GLOBALS->signalarea);
 
-    if (!((x >= 0) && (x < s_allocation.width) && (y >= 0) && (y < s_allocation.height))) {
+    if (!((x >= 0) && (x < s_width) && (y >= 0) && (y < s_height))) {
         move_mouseover_sigs(NULL, 0, 0, GW_TIME_CONSTANT(0));
         GLOBALS->mouseover_counter = 0;
     } else if (GLOBALS->mouseover_counter >= 10) {
-        GtkAllocation allocation;
-        gtk_widget_get_allocation(GLOBALS->wavearea, &allocation);
-        int num_traces_displayable = allocation.height / (GLOBALS->fontheight);
-        int yr = GLOBALS->cached_mouseover_y;
+        int num_traces_displayable =
+            gtk_widget_get_height(GLOBALS->wavearea) / (GLOBALS->fontheight);
+        int yr = (int)y;
         int i;
         GwTrace *t = NULL;
 
@@ -246,16 +305,24 @@ GtkWidget *create_signalwindow(void)
 
     MaxSignalLength();
 
+    GtkEventController *motion = gtk_event_controller_motion_new();
+    g_signal_connect(motion, "enter", G_CALLBACK(signalarea_enter_event), NULL);
+    g_signal_connect(motion, "motion", G_CALLBACK(signalarea_motion_event), NULL);
+    g_signal_connect(motion, "leave", G_CALLBACK(signalarea_leave_event), NULL);
+    gtk_widget_add_controller(GLOBALS->signalarea, motion);
+
     g_timeout_add(100, mouseover_timer, NULL);
 
     GtkAdjustment *hslider = gw_signal_list_get_hadjustment(GW_SIGNAL_LIST(GLOBALS->signalarea));
     GtkWidget *hscroll = gtk_scrollbar_new(GTK_ORIENTATION_HORIZONTAL, hslider);
 
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_box_pack_start(GTK_BOX(box), GLOBALS->signalarea, TRUE, TRUE, 0);
-    gtk_box_pack_start(GTK_BOX(box), hscroll, FALSE, FALSE, 0);
+    gtk_widget_set_hexpand(GLOBALS->signalarea, TRUE);
+    gtk_widget_set_vexpand(GLOBALS->signalarea, TRUE);
+    gtk_box_append(GTK_BOX(box), GLOBALS->signalarea);
+    gtk_box_append(GTK_BOX(box), hscroll);
 
-    gtk_widget_show_all(box);
+    /* GTK4 widgets are visible by default; there is no gtk_widget_show_all(). */
 
     return box;
 }

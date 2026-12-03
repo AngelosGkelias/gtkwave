@@ -3,14 +3,18 @@
 
 #include <gtk/gtk.h>
 
-/* this is for any future gtk2/gtk3 compatibility */
+/* this is for any future gtk2/gtk3/gtk4 compatibility */
 
 #ifdef MAC_INTEGRATION
 /* #undef WAVE_ALLOW_QUARTZ_FLUSH_WORKAROUND */
 #endif
 
 #if !defined(__MINGW32__) && !defined(MAC_INTEGRATION) && defined(GDK_WINDOWING_WAYLAND)
+#if GTK_CHECK_VERSION(4, 0, 0)
+#include <gdk/wayland/gdkwayland.h>
+#else
 #include <gdk/gdkwayland.h>
+#endif
 #endif
 
 /* workaround for wave_vslider not rendering properly on startup */
@@ -25,7 +29,12 @@
 #define WAVE_ALLOW_GTK3_SEAT_VS_POINTER_GRAB_UNGRAB
 
 #define WAVE_GTK3_MENU_SEPARATOR
+
+/* GdkDrawingContext and gdk_window_begin_draw_frame() do not exist in GTK4.
+ * GTK4 drawing uses GtkDrawingArea draw funcs and gtk_snapshot_* instead. */
+#if !GTK_CHECK_VERSION(4, 0, 0)
 #define WAVE_ALLOW_GTK3_CAIRO_CREATE_FIX
+#endif
 
 /* gestures enable */
 #define WAVE_ALLOW_GTK3_GESTURE_EVENT
@@ -47,6 +56,14 @@
         a, b, c, d, e, NULL \
     }
 
+#if GTK_CHECK_VERSION(4, 0, 0)
+/* GdkWindow and gdk_window_get_device_position() were replaced by GdkSurface
+ * and gdk_surface_get_device_position() in GTK4.  Keep the historical gint
+ * out-parameters used by the viewer call sites. */
+gboolean XXX_gdk_surface_get_device_position(
+    GdkSurface *surface, gint *x, gint *y, GdkModifierType *mask);
+#define WAVE_GDK_GET_POINTER(a, b, c, bi, ci, d) XXX_gdk_surface_get_device_position(a, bi, ci, d)
+#else
 #define WAVE_GDK_GET_POINTER(a, b, c, bi, ci, d) \
     gdk_window_get_device_position( \
         a, \
@@ -54,6 +71,7 @@
         bi, \
         ci, \
         d)
+#endif
 
 #define WAVE_GDK_GET_POINTER_COPY \
     x = xi; \
@@ -78,6 +96,21 @@ void XXX_gdk_pointer_ungrab(guint32 time_);
 cairo_t *XXX_gdk_cairo_create(GdkWindow *window, GdkDrawingContext **gdc);
 #else
 #define XXX_gdk_cairo_create(a, b) gdk_cairo_create(a)
+#endif
+
+/* Narrow GTK3 -> GTK4 bridge for widget lifetime and container reparenting.
+ * GTK4 removed gtk_widget_destroy() for non-windows and removed the generic
+ * gtk_container_add()/gtk_container_remove() pair.  These wrappers only cover
+ * the container types the viewer actually reparents into (expander, box and
+ * window); all other widgets are unparented directly. */
+#if GTK_CHECK_VERSION(4, 0, 0)
+void XXX_gtk_widget_destroy(GtkWidget *widget);
+void XXX_gtk_container_add(GtkWidget *container, GtkWidget *child);
+void XXX_gtk_container_remove(GtkWidget *container, GtkWidget *child);
+#else
+#define XXX_gtk_widget_destroy(w) gtk_widget_destroy(w)
+#define XXX_gtk_container_add(c, w) gtk_container_add(GTK_CONTAINER(c), w)
+#define XXX_gtk_container_remove(c, w) gtk_container_remove(GTK_CONTAINER(c), w)
 #endif
 
 #endif

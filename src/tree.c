@@ -243,21 +243,32 @@ void XXX_maketree(GtkTreeIter *subtree, GwTreeNode *t)
     GLOBALS->treeview_main = gtk_tree_view_new_with_model(GTK_TREE_MODEL(GLOBALS->treestore_main));
     gtk_tree_view_set_headers_visible(GTK_TREE_VIEW(GLOBALS->treeview_main), FALSE);
     gtk_tree_view_set_enable_tree_lines(GTK_TREE_VIEW(GLOBALS->treeview_main), TRUE);
+    gtk_tree_view_set_show_expanders(GTK_TREE_VIEW(GLOBALS->treeview_main), TRUE);
+
+    /* Keep hierarchy navigation predictable: a single click selects a scope,
+     * while activation (Enter/double click) stays available to callers. */
+    gtk_tree_view_set_activate_on_single_click(GTK_TREE_VIEW(GLOBALS->treeview_main), FALSE);
 
     column = gtk_tree_view_column_new();
     renderer_t = gtk_cell_renderer_text_new();
     renderer_p = gtk_cell_renderer_pixbuf_new();
 
     gtk_tree_view_column_pack_start(column, renderer_p, FALSE);
-    gtk_tree_view_column_pack_end(column, renderer_t, FALSE);
+    gtk_tree_view_column_pack_end(column, renderer_t, TRUE);
 
     gtk_tree_view_column_add_attribute(column, renderer_t, "text", XXX_NAME_COLUMN);
 
     gtk_tree_view_column_add_attribute(column, renderer_p, "pixbuf", XXX_PXB_COLUMN);
 
+    gtk_tree_view_column_set_expand(column, TRUE);
     gtk_tree_view_append_column(GTK_TREE_VIEW(GLOBALS->treeview_main), column);
 
-    gtk_widget_show(GLOBALS->treeview_main);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(GLOBALS->treeview_main),
+                                   GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   "Design hierarchy",
+                                   -1);
+    gtk_widget_set_vexpand(GLOBALS->treeview_main, TRUE);
+    gtk_widget_set_hexpand(GLOBALS->treeview_main, TRUE);
 }
 
 /*

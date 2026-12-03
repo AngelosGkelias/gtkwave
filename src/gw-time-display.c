@@ -8,7 +8,7 @@ static const char *TIME_PREFIX = WAVE_SI_UNITS;
 
 static int dim_to_exponent(char dim)
 {
-    char *pnt = strchr(TIME_PREFIX, (int)dim);
+    const char *pnt = strchr(TIME_PREFIX, (int)dim);
     if (pnt == NULL) {
         return 0;
     }
@@ -104,7 +104,7 @@ static gchar *reformat_time_as_frequency(GwTime val, char dim)
     static const double NEG_POW[] =
         {1.0, 1.0e-3, 1.0e-6, 1.0e-9, 1.0e-12, 1.0e-15, 1.0e-18, 1.0e-21};
 
-    char *pnt = strchr(TIME_PREFIX, (int)dim);
+    const char *pnt = strchr(TIME_PREFIX, (int)dim);
     int offset;
     if (pnt) {
         offset = pnt - TIME_PREFIX;
@@ -168,7 +168,7 @@ static void gw_time_display_update(GwTimeDisplay *self)
                                       time_dimension,
                                       FALSE);
         gtk_label_set_text(GTK_LABEL(self->marker_label), "Max");
-        gtk_label_set_text(GTK_LABEL(self->marker_value), text);
+        gw_time_label_set_text(GW_TIME_LABEL(self->marker_value), text);
         g_free(text);
     } else {
         gtk_label_set_text(GTK_LABEL(self->marker_label), "Marker");
@@ -199,10 +199,10 @@ static void gw_time_display_update(GwTimeDisplay *self)
                                        FALSE);
             }
 
-            gtk_label_set_text(GTK_LABEL(self->marker_value), text);
+            gw_time_label_set_text(GW_TIME_LABEL(self->marker_value), text);
             g_free(text);
         } else {
-            gtk_label_set_text(GTK_LABEL(self->marker_value), EM_DASH);
+            gw_time_label_set_text(GW_TIME_LABEL(self->marker_value), EM_DASH);
         }
     }
 
@@ -211,7 +211,7 @@ static void gw_time_display_update(GwTimeDisplay *self)
         gchar *text = reformat_time_2(gw_marker_get_position(baseline_marker) + global_time_offset,
                                       time_dimension,
                                       FALSE);
-        gtk_label_set_text(GTK_LABEL(self->cursor_value), text);
+        gw_time_label_set_text(GW_TIME_LABEL(self->cursor_value), text);
         g_free(text);
     } else {
         gtk_label_set_text(GTK_LABEL(self->cursor_label), "Cursor");
@@ -231,7 +231,7 @@ static void gw_time_display_update(GwTimeDisplay *self)
             }
         }
 
-        gtk_label_set_text(GTK_LABEL(self->cursor_value), text);
+        gw_time_label_set_text(GW_TIME_LABEL(self->cursor_value), text);
         g_free(text);
     }
 }
@@ -311,6 +311,28 @@ static void gw_time_display_class_init(GwTimeDisplayClass *klass)
 static void gw_time_display_init(GwTimeDisplay *self)
 {
     gtk_widget_init_template(GTK_WIDGET(self));
+
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(self->marker_value),
+                                   GTK_ACCESSIBLE_RELATION_LABELLED_BY,
+                                   GTK_ACCESSIBLE(self->marker_label),
+                                   NULL,
+                                   -1);
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(self->cursor_value),
+                                   GTK_ACCESSIBLE_RELATION_LABELLED_BY,
+                                   GTK_ACCESSIBLE(self->cursor_label),
+                                   NULL,
+                                   -1);
+
+    gtk_widget_set_tooltip_text(self->marker_value,
+                                "Primary marker time; values prefixed with B are relative to "
+                                "the base marker");
+    gtk_widget_set_tooltip_text(self->cursor_value, "Cursor time");
+
+    /* Sensible readout before a dump file is loaded. */
+    gtk_label_set_text(GTK_LABEL(self->marker_label), "Marker");
+    gtk_label_set_text(GTK_LABEL(self->cursor_label), "Cursor");
+    gw_time_label_set_text(GW_TIME_LABEL(self->marker_value), EM_DASH);
+    gw_time_label_set_text(GW_TIME_LABEL(self->cursor_value), EM_DASH);
 
     gw_time_display_update(self);
 }

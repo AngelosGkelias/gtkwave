@@ -11,49 +11,173 @@
 #include <config.h>
 #include <gw-mouseover.h>
 
-void move_mouseover(GwTrace *t, gint xin, gint yin, GwTime tim)
+/*
+ * GTK4 note: the mouse-over used to be an override-redirect GTK_WINDOW_POPUP
+ * whose position was calculated from the GdkWindow origin and moved with
+ * gtk_window_move().  GTK4 removed both gdk_window_get_origin() and
+ * gtk_window_move(), and Wayland does not allow clients to position top-level
+ * windows at all.  GwMouseover is now a GtkPopover anchored to the widget that
+ * the pointer is over; the toolkit handles placement and flipping at monitor
+ * edges, which also keeps the overlay from being clipped at the bottom of the
+ * waveform or signal area.
+ */
+
+/* The mouse-over timer polls every 100 ms even while the pointer is still.
+ * Only move the popover when the anchor or the pointer position actually
+ * changes; re-setting the same pointing rectangle on every tick needlessly
+ * repositions the native popover surface and can cause visible churn. */
+static GtkWidget *mouseover_placed_anchor = NULL;
+static gint mouseover_placed_x = G_MININT;
+static gint mouseover_placed_y = G_MININT;
+
+static void mouseover_destroy(void)
 {
-    if (t == NULL || GLOBALS->disable_mouseover || xin <= 0 || yin <= 0 ||
-        yin > GLOBALS->waveheight) {
-        g_clear_pointer(&GLOBALS->mouseover_mouseover_c_1, gtk_widget_destroy);
+    GtkWidget *widget = GLOBALS->mouseover_mouseover_c_1;
+
+    mouseover_placed_anchor = NULL;
+    mouseover_placed_x = G_MININT;
+    mouseover_placed_y = G_MININT;
+
+    if (widget == NULL) {
         return;
     }
 
-    if (GLOBALS->mouseover_mouseover_c_1 == NULL) {
-        GLOBALS->mouseover_mouseover_c_1 = gw_mouseover_new();
-        gtk_window_set_transient_for(GTK_WINDOW(GLOBALS->mouseover_mouseover_c_1),
-                                     GTK_WINDOW(GLOBALS->mainwindow));
+    GLOBALS->mouseover_mouseover_c_1 = NULL;
 
-        gtk_widget_show(GLOBALS->mouseover_mouseover_c_1);
+    if (GW_IS_MOUSEOVER(widget)) {
+        gtk_popover_popdown(GTK_POPOVER(widget));
     }
 
-    gw_mouseover_update(GW_MOUSEOVER(GLOBALS->mouseover_mouseover_c_1), t, tim);
+    if (gtk_widget_get_parent(widget) != NULL) {
+        /* Unparenting drops the reference held by the anchor.  A popover that
+         * was never parented is still floating, so drop its initial reference
+         * explicitly. */
+        gtk_widget_unparent(widget);
+    } else {
+        g_object_unref(widget);
+    }
+}
 
-    gint xd = 0;
-    gint yd = 0;
-    gdk_window_get_origin(gtk_widget_get_window(GLOBALS->wavearea), &xd, &yd);
-    gtk_window_move(GTK_WINDOW(GLOBALS->mouseover_mouseover_c_1), xin + xd + 8, yin + yd + 20);
+static GtkWidget *mouseover_ensure(GtkWidget *anchor)
+{
+    GtkWidget *widget = GLOBALS->mouseover_mouseover_c_1;
+
+    if (widget == NULL) {
+        widget = gw_mouseover_new();
+        GLOBALS->mouseover_mouseover_c_1 = widget;
+    }
+
+    if (anchor != NULL && gtk_widget_get_parent(widget) != anchor) {
+        /* Hold a temporary reference across unparent(): otherwise the last
+         * reference can disappear before the popover is re-anchored. */
+        g_object_ref(widget);
+        if (gtk_widget_get_parent(widget) != NULL) {
+            gtk_popover_popdown(GTK_POPOVER(widget));
+            gtk_widget_unparent(widget);
+        }
+        gtk_widget_set_parent(widget, anchor);
+        g_object_unref(widget);
+    }
+
+    return widget;
+}
+
+static void mouseover_place(GtkWidget *widget, GtkWidget *anchor, gint xin, gint yin)
+{
+    GdkRectangle pointing_to;
+    int width;
+    int height;
+
+    if (widget == NULL || anchor == NULL) {
+        return;
+    }
+
+    width = gtk_widget_get_width(anchor);
+    height = gtk_widget_get_height(anchor);
+
+    /* Keep the anchor point inside the drawing area.  The popover itself is
+     * flipped by GTK when it would extend past the monitor edge. */
+    if (width > 0 && xin >= width) {
+        xin = width - 1;
+    }
+    if (height > 0 && yin >= height) {
+        yin = height - 1;
+    }
+    if (xin < 0) {
+        xin = 0;
+    }
+    if (yin < 0) {
+        yin = 0;
+    }
+
+    if (mouseover_placed_anchor == anchor && mouseover_placed_x == xin &&
+        mouseover_placed_y == yin && gtk_widget_get_visible(widget)) {
+        return;
+    }
+
+    pointing_to.x = xin;
+    pointing_to.y = yin;
+    pointing_to.width = 1;
+    pointing_to.height = 1;
+    gtk_popover_set_pointing_to(GTK_POPOVER(widget), &pointing_to);
+
+    if (!gtk_widget_get_visible(widget)) {
+        /* Let GTK create and size the popover surface before it is mapped;
+         * popping an unsized popover up leaves the first frame unpainted on
+         * some X11 servers until the pointer happens to move. */
+        gtk_popover_present(GTK_POPOVER(widget));
+        gtk_popover_popup(GTK_POPOVER(widget));
+    }
+
+    mouseover_placed_anchor = anchor;
+    mouseover_placed_x = xin;
+    mouseover_placed_y = yin;
+}
+
+void move_mouseover(GwTrace *t, gint xin, gint yin, GwTime tim)
+{
+    GtkWidget *widget;
+
+    if (t == NULL || GLOBALS->disable_mouseover || xin <= 0 || yin <= 0 ||
+        yin > GLOBALS->waveheight) {
+        mouseover_destroy();
+        return;
+    }
+
+    if (GLOBALS->wavearea == NULL) {
+        mouseover_destroy();
+        return;
+    }
+
+    widget = mouseover_ensure(GLOBALS->wavearea);
+    if (widget == NULL) {
+        return;
+    }
+
+    gw_mouseover_update(GW_MOUSEOVER(widget), t, tim);
+    mouseover_place(widget, GLOBALS->wavearea, xin, yin);
 }
 
 void move_mouseover_sigs(GwTrace *t, gint xin, gint yin, GwTime tim)
 {
+    GtkWidget *anchor = GLOBALS->signalarea ? GLOBALS->signalarea : GLOBALS->signalwindow;
+    GtkWidget *widget;
+
     if (t == NULL || GLOBALS->disable_mouseover) {
-        g_clear_pointer(&GLOBALS->mouseover_mouseover_c_1, gtk_widget_destroy);
+        mouseover_destroy();
         return;
     }
 
-    if (GLOBALS->mouseover_mouseover_c_1 == NULL) {
-        GLOBALS->mouseover_mouseover_c_1 = gw_mouseover_new();
-        gtk_window_set_transient_for(GTK_WINDOW(GLOBALS->mouseover_mouseover_c_1),
-                                     GTK_WINDOW(GLOBALS->mainwindow));
-
-        gtk_widget_show(GLOBALS->mouseover_mouseover_c_1);
+    if (anchor == NULL) {
+        mouseover_destroy();
+        return;
     }
 
-    gw_mouseover_update_signal_list(GW_MOUSEOVER(GLOBALS->mouseover_mouseover_c_1), t, tim);
+    widget = mouseover_ensure(anchor);
+    if (widget == NULL) {
+        return;
+    }
 
-    gint xd = 0;
-    gint yd = 0;
-    gdk_window_get_origin(gtk_widget_get_window(GLOBALS->signalwindow), &xd, &yd);
-    gtk_window_move(GTK_WINDOW(GLOBALS->mouseover_mouseover_c_1), xin + xd + 8, yin + yd + 20);
+    gw_mouseover_update_signal_list(GW_MOUSEOVER(widget), t, tim);
+    mouseover_place(widget, anchor, xin, yin);
 }

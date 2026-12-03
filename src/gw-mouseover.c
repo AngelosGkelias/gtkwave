@@ -4,14 +4,14 @@
 
 struct _GwMouseover
 {
-    GtkWindow parent_instance;
+    GtkPopover parent_instance;
 
     GtkLabel *name_label;
     GtkLabel *flags_label;
     GtkLabel *value_label;
 };
 
-G_DEFINE_TYPE(GwMouseover, gw_mouseover, GTK_TYPE_WINDOW)
+G_DEFINE_TYPE(GwMouseover, gw_mouseover, GTK_TYPE_POPOVER)
 
 static gchar *trace_flags_to_string(GwTrace *t)
 {
@@ -187,7 +187,12 @@ static void gw_mouseover_class_init(GwMouseoverClass *klass)
     gtk_widget_class_bind_template_child(widget_class, GwMouseover, flags_label);
     gtk_widget_class_bind_template_child(widget_class, GwMouseover, value_label);
 
-    gtk_widget_class_set_css_name(widget_class, "GwMouseover");
+    /* Keep the parent CSS node name explicitly.  Using "GwMouseover" here
+     * used to hide the native `popover > contents` rules, which left the
+     * overlay as a flat, square black rectangle with no native popover
+     * background, radius, foreground or shadow.  The .gtkwave-mouseover
+     * style class is enough for the few app-specific properties. */
+    gtk_widget_class_set_css_name(widget_class, "popover");
 }
 
 static void gw_mouseover_init(GwMouseover *self)
@@ -197,24 +202,43 @@ static void gw_mouseover_init(GwMouseover *self)
 
 GtkWidget *gw_mouseover_new(void)
 {
-    return g_object_new(GW_TYPE_MOUSEOVER, "type", GTK_WINDOW_POPUP, NULL);
+    GtkWidget *widget = g_object_new(GW_TYPE_MOUSEOVER, NULL);
+
+    /*
+     * A GtkPopover is the GTK4 replacement for the old undecorated
+     * GTK_WINDOW_POPUP.  It is anchored to a parent widget by mouseover.c and
+     * lets the toolkit flip the overlay at monitor edges instead of relying on
+     * screen/window coordinates (gtk_window_move() no longer exists in GTK4).
+     */
+    gtk_popover_set_autohide(GTK_POPOVER(widget), FALSE);
+    gtk_popover_set_has_arrow(GTK_POPOVER(widget), FALSE);
+    gtk_popover_set_position(GTK_POPOVER(widget), GTK_POS_BOTTOM);
+
+    return widget;
 }
 
 static void gw_mouseover_update_clipboard(GwMouseover *self, GwTrace *trace)
 {
-    GdkDisplay *g = gdk_display_get_default();
+    GdkDisplay *display = gtk_widget_get_display(GTK_WIDGET(self));
 
     if (trace->name != NULL) {
-        // middle mouse button
-        GtkClipboard *clip = gtk_clipboard_get_for_display(g, GDK_SELECTION_PRIMARY);
-        gtk_clipboard_set_text(clip, trace->name, strlen(trace->name));
+        /* middle mouse button */
+        GdkClipboard *clip = gdk_display_get_primary_clipboard(display);
+        gdk_clipboard_set_text(clip, trace->name);
     }
 
     const gchar *value = gtk_label_get_text(self->value_label);
     if (value != NULL) {
-        // ctrl-c/ctrl-v
-        GtkClipboard *clip = gtk_clipboard_get_for_display(g, GDK_SELECTION_CLIPBOARD);
-        gtk_clipboard_set_text(clip, value, strlen(value));
+        /* ctrl-c/ctrl-v */
+        GdkClipboard *clip = gdk_display_get_clipboard(display);
+        gdk_clipboard_set_text(clip, value);
+    }
+}
+
+static void label_set_text_if_changed(GtkLabel *label, const gchar *text)
+{
+    if (g_strcmp0(gtk_label_get_text(label), text) != 0) {
+        gtk_label_set_text(label, text);
     }
 }
 
@@ -223,10 +247,12 @@ static void gw_mouseover_update_common(GwMouseover *self, GwTrace *trace, GwTime
     // Set width-chars to prevent that short names are ellipsized.
     guint name_len = trace->name != NULL ? strlen(trace->name) : 0;
     name_len = MIN(name_len, gtk_label_get_max_width_chars(self->name_label));
-    gtk_label_set_width_chars(self->name_label, name_len);
+    if (gtk_label_get_width_chars(self->name_label) != (gint)name_len) {
+        gtk_label_set_width_chars(self->name_label, name_len);
+    }
 
     char *asciival = local_trace_asciival(trace, t);
-    gtk_label_set_text(GTK_LABEL(self->value_label), asciival);
+    label_set_text_if_changed(self->value_label, asciival ? asciival : "");
     free_2(asciival);
 
     if (GLOBALS->clipboard_mouseover) {
@@ -240,11 +266,11 @@ void gw_mouseover_update(GwMouseover *self, GwTrace *trace, GwTime t)
     g_return_if_fail(trace != NULL);
 
     gw_mouseover_update_common(self, trace, t);
-    gtk_label_set_text(self->name_label, trace->name);
+    label_set_text_if_changed(self->name_label, trace->name ? trace->name : "");
 
     gchar *flags = trace_flags_to_string(trace);
     gchar *flags_text = g_strdup_printf(" | %s", flags);
-    gtk_label_set_text(GTK_LABEL(self->flags_label), flags_text);
+    label_set_text_if_changed(self->flags_label, flags_text);
     g_free(flags_text);
     g_free(flags);
 }
@@ -255,7 +281,8 @@ void gw_mouseover_update_signal_list(GwMouseover *self, GwTrace *trace, GwTime t
     g_return_if_fail(trace != NULL);
 
     gw_mouseover_update_common(self, trace, t);
-    gtk_label_set_text(self->name_label, get_fullname(trace));
+    gchar *fullname = get_fullname(trace);
+    label_set_text_if_changed(self->name_label, fullname ? fullname : "");
 
     gchar *flags = trace_flags_to_string(trace);
     gchar *flags_text;
@@ -269,7 +296,7 @@ void gw_mouseover_update_signal_list(GwMouseover *self, GwTrace *trace, GwTime t
         const gchar *vartype_str = gw_var_type_to_string(vartype);
         flags_text = g_strdup_printf(" | %s:%s", flags, vartype_str);
     }
-    gtk_label_set_text(GTK_LABEL(self->flags_label), flags_text);
+    label_set_text_if_changed(self->flags_label, flags_text);
     g_free(flags_text);
     g_free(flags);
 }

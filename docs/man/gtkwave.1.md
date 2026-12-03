@@ -113,9 +113,8 @@ use IBM EDA toolsets.
 
 **-N**,**\--nowm**
 
-:   Disable window manager for most windows. The intended use of this is
-    to be used in conjunction with the **\--script** option, however
-    this also can be used to reparent into an alternate window manager.
+:   Disable window manager for most windows. This also can be used to
+    reparent into an alternate window manager.
 
 **-M**,**\--nomenus**
 
@@ -123,29 +122,6 @@ use IBM EDA toolsets.
     applet that cannot initiate file I/O on its own, however it also can
     be used as a workaround in earlier versions of GTK+ that do not
     handle GTKSocket/GTKPlug focus interactions properly.
-
-**-S**,**\--script** \<*filename*\>
-
-:   Specify Tcl command script file for execution.
-
-**-T**,**\--tcl_init** \<*filename*\>
-
-:   Specify Tcl command script to be loaded on startup. Implies \--wish
-    command flag.
-
-**-W**,**\--wish**
-
-:   Enable Tcl command line on stdio. All script commands can be typed
-    in on stdin.
-
-**-R**,**\--repscript** \<*filename*\>
-
-:   Specify Tcl command script for periodic execution.
-
-**-P**,**\--repperiod** \<*value*\>
-
-:   Specifies delay in milliseconds between successive executions of the
-    repscript. Default is 500.
 
 **-X**,**\--xid** \<*XID*\>
 

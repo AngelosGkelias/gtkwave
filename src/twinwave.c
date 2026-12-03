@@ -11,14 +11,25 @@
 #include <gtk/gtk.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+/*
+ * GTK4 removed GtkPlug/GtkSocket (XEmbed) as well as the GTK3 main loop
+ * helpers (gtk_main(), gtk_main_iteration(), gtk_events_pending()).
+ * TwinWave therefore uses the separate-window mode that GTK3 already used
+ * on platforms without embedding support (Wayland, Quartz, Windows).
+ */
+#if GTK_MAJOR_VERSION >= 4
+#define TWINWAVE_GTK4 1
+#endif
+
 #ifdef __MINGW32__
 #include <windows.h>
 #undef MINGW_USE_XID
 #else
-#if GTK_CHECK_VERSION(3, 0, 0)
+#if !defined(TWINWAVE_GTK4) && GTK_CHECK_VERSION(3, 0, 0)
 #include <gtk/gtkx.h>
 #endif
-#if GTK_CHECK_VERSION(3, 22, 26)
+#if !defined(TWINWAVE_GTK4) && GTK_CHECK_VERSION(3, 22, 26)
 #if !defined(MAC_INTEGRATION) && defined(GDK_WINDOWING_X11)
 #include <gdk/gdkx.h>
 #endif
@@ -36,14 +47,25 @@
 
 #include "debug.h"
 
-#if defined(__GTK_SOCKET_H__) && defined(GDK_WINDOWING_X11)
+/* GtkSocket embedding is X11/GTK3 only; GTK4 has no XEmbed support. */
+#if !defined(__MINGW32__) && !defined(TWINWAVE_GTK4) && defined(__GTK_SOCKET_H__) && \
+    defined(GDK_WINDOWING_X11)
+#define TWINWAVE_HAVE_EMBEDDING 1
+#endif
+
+#ifdef TWINWAVE_HAVE_EMBEDDING
 static int use_embedded = 1;
 #else
 static int use_embedded = 0;
 #endif
+#ifndef TWINWAVE_GTK4
 static int twinwayland = 0;
 static int is_x11_display = 0;
+#else
+static GtkWidget *status_label = NULL;
+#endif
 
+#ifdef TWINWAVE_HAVE_EMBEDDING
 static int plug_removed(GtkWidget *widget, gpointer data)
 {
     (void)widget;
@@ -61,6 +83,7 @@ static int plug_removed(GtkWidget *widget, gpointer data)
 
     return (FALSE); /* TRUE would keep xsocket open */
 }
+#endif
 
 int quit_callback(GtkWidget *widget, gpointer data)
 {
@@ -70,6 +93,63 @@ int quit_callback(GtkWidget *widget, gpointer data)
     exit(0);
 
     return (FALSE);
+}
+
+static GtkWidget *twinwave_window_new(void)
+{
+#ifdef TWINWAVE_GTK4
+    return gtk_window_new();
+#else
+    return gtk_window_new(GTK_WINDOW_TOPLEVEL);
+#endif
+}
+
+/*
+ * The launcher forks the viewer processes, so the window must only be
+ * presented in the parent after the forks: a GTK4 toplevel presented before
+ * fork() is never mapped by the surviving parent process.
+ */
+static void twinwave_show_main_window(GtkWidget *window)
+{
+#ifdef TWINWAVE_GTK4
+    gtk_window_present(GTK_WINDOW(window));
+#else
+    gtk_widget_show(window);
+#endif
+}
+
+static void twinwave_set_title(GtkWidget *window, const char *title)
+{
+    gtk_window_set_title(GTK_WINDOW(window), title);
+#ifdef TWINWAVE_GTK4
+    if (status_label) {
+        gtk_label_set_text(GTK_LABEL(status_label), title);
+    }
+#endif
+}
+
+static void twinwave_pump_events(void)
+{
+#ifdef TWINWAVE_GTK4
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+#else
+    while (gtk_events_pending())
+        gtk_main_iteration();
+#endif
+}
+
+static void twinwave_main_loop(void)
+{
+#ifdef TWINWAVE_GTK4
+    GMainLoop *loop = g_main_loop_new(NULL, FALSE);
+
+    if (loop) {
+        g_main_loop_run(loop);
+    }
+#else
+    gtk_main();
+#endif
 }
 
 int main(int argc, char **argv)
@@ -86,13 +166,21 @@ int main(int argc, char **argv)
 #endif
 
 #ifndef __MINGW32__
+#ifdef TWINWAVE_HAVE_EMBEDDING
     GtkWidget *xsocket[2] = {NULL, NULL};
+#endif
+#ifndef TWINWAVE_GTK4
     GtkWidget *main_vbox, *vpan;
+#endif
 #endif
 
     WAVE_LOCALE_FIX
 
+#ifdef TWINWAVE_GTK4
+    if (!gtk_init_check()) {
+#else
     if (!gtk_init_check(&argc, &argv)) {
+#endif
         printf("Could not initialize GTK!  Is DISPLAY env var/xhost set?\n\n");
         exit(255);
     }
@@ -117,7 +205,7 @@ int main(int argc, char **argv)
 
     if (split_point < 0) {
         printf("Usage:\n------\n%s arglist1 separator arglist2\n\n"
-#if defined(__GTK_SOCKET_H__) && defined(GDK_WINDOWING_X11)
+#ifdef TWINWAVE_HAVE_EMBEDDING
                "The '+' between argument lists splits and creates one window.\n"
                "The '++' between argument lists splits and creates two windows.\n"
 #else
@@ -129,8 +217,17 @@ int main(int argc, char **argv)
         exit(255);
     }
 
-    mainwindow = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    mainwindow = twinwave_window_new();
     gtk_window_set_title(GTK_WINDOW(mainwindow), "TwinWave Initializing");
+#ifdef TWINWAVE_GTK4
+    /*
+     * No XEmbed in GTK4: the two GTKWave viewers are separate top-level
+     * windows.  Keep this launcher visible only while they synchronize.
+     */
+    gtk_widget_set_size_request(GTK_WIDGET(mainwindow), 400, 32);
+    status_label = gtk_label_new("TwinWave Initializing");
+    gtk_window_set_child(GTK_WINDOW(mainwindow), status_label);
+#else
 #ifndef MAC_INTEGRATION
     gtk_widget_set_size_request(GTK_WIDGET(mainwindow), 820, 800);
 #else
@@ -139,10 +236,12 @@ int main(int argc, char **argv)
                                 32); /* quartz doesn't retarget into mainwindow */
 #endif
     gtk_widget_show(mainwindow);
+#endif
 
     g_signal_connect(mainwindow, "destroy", G_CALLBACK(quit_callback), "WM destroy");
 
 #ifndef __MINGW32__
+#ifndef TWINWAVE_GTK4
 #ifdef GDK_WINDOWING_X11
     {
         GdkDisplay *display = gdk_display_get_default();
@@ -162,16 +261,14 @@ int main(int argc, char **argv)
         use_embedded = 0;
     }
 #endif
-#if defined(__GTK_SOCKET_H__) && defined(GDK_WINDOWING_X11)
+#ifdef TWINWAVE_HAVE_EMBEDDING
     if (is_x11_display) {
         xsocket[0] = gtk_socket_new();
         xsocket[1] = gtk_socket_new();
         gtk_widget_show(xsocket[0]);
         gtk_widget_show(xsocket[1]);
     }
-#endif
 
-#if defined(__GTK_SOCKET_H__) && defined(GDK_WINDOWING_X11)
     if (is_x11_display)
         g_signal_connect(xsocket[0], "plug-removed", G_CALLBACK(plug_removed), NULL);
 #endif
@@ -194,13 +291,14 @@ int main(int argc, char **argv)
     gtk_widget_show(vpan);
     gtk_box_pack_start(GTK_BOX(main_vbox), vpan, TRUE, TRUE, 1);
 
-#if defined(__GTK_SOCKET_H__) && defined(GDK_WINDOWING_X11)
+#ifdef TWINWAVE_HAVE_EMBEDDING
     if (is_x11_display) {
         gtk_paned_pack1(GTK_PANED(vpan), xsocket[0], TRUE, FALSE);
         g_signal_connect(xsocket[1], "plug-removed", G_CALLBACK(plug_removed), NULL);
         gtk_paned_pack2(GTK_PANED(vpan), xsocket[1], TRUE, FALSE);
     }
 #endif
+#endif /* !TWINWAVE_GTK4 */
 #endif
 
 #ifdef __MINGW32__
@@ -357,24 +455,25 @@ int main(int argc, char **argv)
                 free(arglist);
             }
 
+            twinwave_show_main_window(mainwindow);
+
             for (;;) {
                 Sleep(1000 / 5);
-                while (gtk_events_pending())
-                    gtk_main_iteration();
+                twinwave_pump_events();
 
                 if ((!dual_ctx[0].viewer_is_initialized) && (dual_ctx[1].viewer_is_initialized)) {
-                    gtk_window_set_title(GTK_WINDOW(mainwindow), "TwinWave Waiting on Viewer #1");
+                    twinwave_set_title(mainwindow, "TwinWave Waiting on Viewer #1");
                 } else if ((dual_ctx[0].viewer_is_initialized) &&
                            (!dual_ctx[1].viewer_is_initialized)) {
-                    gtk_window_set_title(GTK_WINDOW(mainwindow), "TwinWave Waiting on Viewer #2");
+                    twinwave_set_title(mainwindow, "TwinWave Waiting on Viewer #2");
                 } else if ((dual_ctx[0].viewer_is_initialized) &&
                            (dual_ctx[1].viewer_is_initialized)) {
-                    gtk_window_set_title(GTK_WINDOW(mainwindow), "TwinWave");
+                    twinwave_set_title(mainwindow, "TwinWave");
                     break;
                 }
             }
 #ifdef MINGW_USE_XID
-            gtk_main();
+            twinwave_main_loop();
 #endif
         }
     }
@@ -397,37 +496,35 @@ int main(int argc, char **argv)
                 if (fork()) {
                     struct timeval tv;
 
+                    twinwave_show_main_window(mainwindow);
+
                     for (;;) {
                         tv.tv_sec = 0;
                         tv.tv_usec = 1000000 / 5;
                         select(0, NULL, NULL, NULL, &tv);
 
-                        while (gtk_events_pending())
-                            gtk_main_iteration();
+                        twinwave_pump_events();
 
                         if ((!dual_ctx[0].viewer_is_initialized) &&
                             (dual_ctx[1].viewer_is_initialized)) {
-                            gtk_window_set_title(GTK_WINDOW(mainwindow),
-                                                 "TwinWave Waiting on Viewer #1");
+                            twinwave_set_title(mainwindow, "TwinWave Waiting on Viewer #1");
                         } else if ((dual_ctx[0].viewer_is_initialized) &&
                                    (!dual_ctx[1].viewer_is_initialized)) {
-                            gtk_window_set_title(GTK_WINDOW(mainwindow),
-                                                 "TwinWave Waiting on Viewer #2");
+                            twinwave_set_title(mainwindow, "TwinWave Waiting on Viewer #2");
                         } else if ((dual_ctx[0].viewer_is_initialized) &&
                                    (dual_ctx[1].viewer_is_initialized)) {
-                            gtk_window_set_title(GTK_WINDOW(mainwindow), "TwinWave");
+                            twinwave_set_title(mainwindow, "TwinWave");
                             break;
                         }
                     }
 
 #ifndef __linux__
-                    while (gtk_events_pending())
-                        gtk_main_iteration();
+                    twinwave_pump_events();
                     sleep(2);
                     shmctl(shmid, IPC_RMID, &ds); /* mark for destroy */
 #endif
                     if (use_embedded) {
-                        gtk_main();
+                        twinwave_main_loop();
                     }
                 } else {
                     int n_items = split_point + 5;
@@ -435,7 +532,7 @@ int main(int argc, char **argv)
 
                     sprintf(buf, "0+%08X", shmid);
                     if (use_embedded) {
-#if defined(__GTK_SOCKET_H__) && defined(GDK_WINDOWING_X11)
+#ifdef TWINWAVE_HAVE_EMBEDDING
 #ifdef MAC_INTEGRATION
                         sprintf(buf2, "%x", gtk_socket_get_id(GTK_SOCKET(xsocket[0])));
 #else
@@ -469,7 +566,7 @@ int main(int argc, char **argv)
 
                 sprintf(buf, "1+%08X", shmid);
                 if (use_embedded) {
-#if defined(__GTK_SOCKET_H__) && defined(GDK_WINDOWING_X11)
+#ifdef TWINWAVE_HAVE_EMBEDDING
 #ifdef MAC_INTEGRATION
                     sprintf(buf2, "%x", gtk_socket_get_id(GTK_SOCKET(xsocket[1])));
 #else

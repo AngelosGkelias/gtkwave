@@ -143,10 +143,9 @@ void gw_wave_view_render_traces(GwWaveView *self, cairo_t *cr)
         int i = 0, num_traces_displayable;
         int iback = 0;
 
-        GtkAllocation allocation;
-        gtk_widget_get_allocation(GLOBALS->wavearea, &allocation);
-
-        num_traces_displayable = allocation.height / (GLOBALS->fontheight);
+        /* The wave view updates these from its size allocation before drawing,
+         * so avoid querying the (GTK4-removed) allocation API here. */
+        num_traces_displayable = GLOBALS->waveheight / (GLOBALS->fontheight);
         num_traces_displayable--; /* for the time trace that is always there */
 
         /* ensure that transaction traces are visible even if the topmost traces are blanks */

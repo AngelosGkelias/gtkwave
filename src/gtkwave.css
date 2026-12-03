@@ -1,7 +1,29 @@
+/*
+ * GTKWave application styling.
+ *
+ * Two palettes meet in this file and must stay separate:
+ *
+ *  - Application chrome (the toolbar time readout and dialogs) follows the
+ *    system theme through GTK/libadwaita semantic colours.  That makes the
+ *    readout track light, dark and high-contrast variants automatically and
+ *    keeps native focus/selection colours untouched.
+ *
+ *  - The waveform view and the signal mouse-over overlay use their own
+ *    instrument palette.  The signal pane derives a dark palette from the
+ *    stock signal-list colours in src/signal_list.c, while the mouse-over
+ *    overlay keeps the native GtkPopover background, foreground, radius and
+ *    shadow so it looks like every other popover in light, dark and
+ *    high-contrast variants.
+ *
+ * Do not style waveform traces through these rules: trace colours come from
+ * GwColorTheme and are intentionally independent of desktop theming.
+ */
+
 .time-display {
-  color: @theme_unfocused_text_color;
-  background: @theme_unfocused_base_color;
-  border: 1px solid @unfocused_borders;
+  color: @view_fg_color;
+  background-color: @view_bg_color;
+  border: 1px solid @borders;
+  border-radius: 6px;
   padding: 0 8px;
 }
 
@@ -15,21 +37,24 @@
 }
 
 .time-display label.separator {
-  color: alpha(@theme_unfocused_text_color, 0.4);
+  color: alpha(@view_fg_color, 0.4);
   margin: 0 8px;
 }
 
-GwMouseover {
-	background: black;
-	color: white;
-	font-family: monospace;
-	border: 1px solid grey;
+.gtkwave-mouseover {
+  font-family: monospace;
 }
 
-GwMouseover .name {
-	font-weight: bold;
+/* Keep the native popover surface, radius and shadow; add only an explicit
+ * theme border so the overlay separates from a near-black waveform pane. */
+.gtkwave-mouseover > contents {
+  border: 1px solid alpha(@borders, 0.85);
 }
 
-GwMouseover .flags {
-	font-style: italic;
+.gtkwave-mouseover .name {
+  font-weight: bold;
+}
+
+.gtkwave-mouseover .flags {
+  font-style: italic;
 }

@@ -58,21 +58,24 @@ static int gtk_simplereqbox_req_bridge_2(const char *title,
     }
 
     if (is_alert) {
-        [alert setAlertStyle:NSCriticalAlertStyle];
+        [alert setAlertStyle:NSAlertStyleCritical];
     } else {
-        [alert setAlertStyle:NSInformationalAlertStyle];
+        [alert setAlertStyle:NSAlertStyleInformational];
     }
 
     NSTextField *input = nil;
     if (is_entry && default_in_text_entry && out_text_entry) {
+        if (width <= 0) {
+            width = 300;
+        }
         input = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, width, 24)];
         [input setSelectable:YES];
         [input setEditable:YES];
         [input setImportsGraphics:NO];
-        [[alert window] makeFirstResponder:input];
         [input setStringValue:[NSString stringWithUTF8String:default_in_text_entry]];
-        [input selectText:input];
         [alert setAccessoryView:input];
+        [[alert window] makeFirstResponder:input];
+        [input selectText:nil];
     }
 
     NSInteger zIntResult = [alert runModalSheet];
@@ -85,6 +88,10 @@ static int gtk_simplereqbox_req_bridge_2(const char *title,
     } else if (zIntResult == NSAlertSecondButtonReturn) {
         rc = 2;
     }
+
+#if !__has_feature(objc_arc)
+    [input release];
+#endif
 
     return (rc);
 }

@@ -10,6 +10,7 @@
 #include <config.h>
 #include "globals.h"
 #include <gtk/gtk.h>
+#include <adwaita.h>
 #include "gtk23compat.h"
 #include "symbol.h"
 #include "debug.h"
@@ -32,7 +33,7 @@ void from_entry_callback(GtkWidget *widget, GtkWidget *entry)
     GwTime newlo;
     char fromstr[40];
 
-    entry_text = gtk_entry_get_text(GTK_ENTRY(entry));
+    entry_text = gtk_editable_get_text(GTK_EDITABLE(entry));
     entry_text = entry_text ? entry_text : "";
     DEBUG(printf("From Entry contents: %s\n", entry_text));
 
@@ -49,11 +50,11 @@ void from_entry_callback(GtkWidget *widget, GtkWidget *entry)
             GLOBALS->tims.timecache = GLOBALS->tims.start = GLOBALS->tims.first;
 
         reformat_time(fromstr, GLOBALS->tims.first + global_time_offset, time_dimension);
-        gtk_entry_set_text(GTK_ENTRY(entry), fromstr);
+        gtk_editable_set_text(GTK_EDITABLE(entry), fromstr);
         time_update();
     } else {
         reformat_time(fromstr, GLOBALS->tims.first + global_time_offset, time_dimension);
-        gtk_entry_set_text(GTK_ENTRY(entry), fromstr);
+        gtk_editable_set_text(GTK_EDITABLE(entry), fromstr);
     }
 }
 
@@ -65,7 +66,7 @@ void to_entry_callback(GtkWidget *widget, GtkWidget *entry)
     GwTime newhi;
     char tostr[40];
 
-    entry_text = gtk_entry_get_text(GTK_ENTRY(entry));
+    entry_text = gtk_editable_get_text(GTK_EDITABLE(entry));
     entry_text = entry_text ? entry_text : "";
     DEBUG(printf("To Entry contents: %s\n", entry_text));
 
@@ -83,11 +84,11 @@ void to_entry_callback(GtkWidget *widget, GtkWidget *entry)
     if (newhi > (GLOBALS->tims.first)) {
         GLOBALS->tims.last = newhi;
         reformat_time(tostr, GLOBALS->tims.last + global_time_offset, time_dimension);
-        gtk_entry_set_text(GTK_ENTRY(entry), tostr);
+        gtk_editable_set_text(GTK_EDITABLE(entry), tostr);
         time_update();
     } else {
         reformat_time(tostr, GLOBALS->tims.last + global_time_offset, time_dimension);
-        gtk_entry_set_text(GTK_ENTRY(entry), tostr);
+        gtk_editable_set_text(GTK_EDITABLE(entry), tostr);
     }
 }
 
@@ -98,20 +99,36 @@ typedef struct
     GtkWidget *to_entry;
 } TimeDialog;
 
-static TimeDialog build_time_dialog(void)
+static void time_dialog_cancel(GtkButton *button, TimeDialog *dialog)
 {
-    GtkWidget *dialog =
-        gtk_dialog_new_with_buttons("Time Settings",
-                                    GTK_WINDOW(GLOBALS->mainwindow),
-                                    GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-                                    "Cancel",
-                                    GTK_RESPONSE_CANCEL,
-                                    "Ok",
-                                    GTK_RESPONSE_OK,
-                                    NULL);
-    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_OK);
-    gtk_container_set_border_width(GTK_CONTAINER(dialog), 12);
+    (void)button;
 
+    gtk_window_destroy(GTK_WINDOW(dialog->dialog));
+}
+
+static void time_dialog_accept(GtkButton *button, TimeDialog *dialog)
+{
+    (void)button;
+
+    /* Apply before the entries are destroyed with the dialog. */
+    from_entry_callback(NULL, dialog->from_entry);
+    to_entry_callback(NULL, dialog->to_entry);
+
+    gtk_window_destroy(GTK_WINDOW(dialog->dialog));
+}
+
+static gboolean time_dialog_close_shortcut(GtkWidget *widget, GVariant *args, gpointer user_data)
+{
+    (void)args;
+    (void)user_data;
+
+    gtk_window_destroy(GTK_WINDOW(widget));
+
+    return TRUE;
+}
+
+static TimeDialog *build_time_dialog(void)
+{
     GwTime global_time_offset = 0;
     GwTimeDimension time_dimension = GW_TIME_DIMENSION_BASE;
     GwTimeRange *time_range = NULL;
@@ -122,39 +139,72 @@ static TimeDialog build_time_dialog(void)
         time_range = gw_dump_file_get_time_range(GLOBALS->dump_file);
     }
 
+    GtkWidget *dialog = adw_window_new();
+    gtk_window_set_title(GTK_WINDOW(dialog), "Time Settings");
+    gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+    gtk_window_set_destroy_with_parent(GTK_WINDOW(dialog), TRUE);
+    if (GLOBALS->mainwindow != NULL) {
+        gtk_window_set_transient_for(GTK_WINDOW(dialog), GTK_WINDOW(GLOBALS->mainwindow));
+    }
 
-    GtkWidget *header = gtk_label_new(NULL);
-    gtk_label_set_markup(GTK_LABEL(header), "<b>Time Range</b>");
-    gtk_label_set_xalign(GTK_LABEL(header), 0.0);
-    gtk_widget_set_margin_bottom(header, 6);
+    AdwHeaderBar *header_bar = ADW_HEADER_BAR(adw_header_bar_new());
+    adw_header_bar_set_show_start_title_buttons(header_bar, FALSE);
+    adw_header_bar_set_show_end_title_buttons(header_bar, FALSE);
 
-    GtkWidget *from_label = gtk_label_new("From:");
+    GtkWidget *cancel_button = gtk_button_new_with_label("Cancel");
+    GtkWidget *ok_button = gtk_button_new_with_label("OK");
+    gtk_widget_add_css_class(ok_button, "suggested-action");
+    gtk_widget_set_receives_default(ok_button, TRUE);
+
+    adw_header_bar_pack_start(header_bar, cancel_button);
+    adw_header_bar_pack_end(header_bar, ok_button);
+
+    GtkWidget *heading = gtk_label_new(NULL);
+    gtk_label_set_markup(GTK_LABEL(heading), "<b>Time Range</b>");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0.0);
+    gtk_widget_set_margin_bottom(heading, 6);
+
+    GtkWidget *from_label = gtk_label_new_with_mnemonic("_From:");
     gtk_label_set_xalign(GTK_LABEL(from_label), 0.0);
     GtkWidget *from_entry = X_gtk_entry_new_with_max_length(40);
     gtk_widget_set_hexpand(from_entry, TRUE);
     gtk_entry_set_activates_default(GTK_ENTRY(from_entry), TRUE);
+    gtk_label_set_mnemonic_widget(GTK_LABEL(from_label), from_entry);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(from_entry),
+                                   GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   "From time",
+                                   -1);
 
-    GtkWidget *to_label = gtk_label_new("To:");
+    GtkWidget *to_label = gtk_label_new_with_mnemonic("_To:");
     gtk_label_set_xalign(GTK_LABEL(to_label), 0.0);
     GtkWidget *to_entry = X_gtk_entry_new_with_max_length(40);
     gtk_widget_set_hexpand(to_entry, TRUE);
     gtk_entry_set_activates_default(GTK_ENTRY(to_entry), TRUE);
+    gtk_label_set_mnemonic_widget(GTK_LABEL(to_label), to_entry);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(to_entry),
+                                   GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   "To time",
+                                   -1);
 
     GtkWidget *grid = gtk_grid_new();
-    gtk_widget_set_margin_bottom(grid, 12);
     gtk_grid_set_column_spacing(GTK_GRID(grid), 6);
     gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
+    gtk_widget_set_margin_top(grid, 12);
+    gtk_widget_set_margin_bottom(grid, 12);
+    gtk_widget_set_margin_start(grid, 12);
+    gtk_widget_set_margin_end(grid, 12);
 
-    gtk_grid_attach(GTK_GRID(grid), header, 0, 0, 2, 1);
+    gtk_grid_attach(GTK_GRID(grid), heading, 0, 0, 2, 1);
     gtk_grid_attach(GTK_GRID(grid), from_label, 0, 1, 1, 1);
     gtk_grid_attach(GTK_GRID(grid), from_entry, 1, 1, 1, 1);
     gtk_grid_attach(GTK_GRID(grid), to_label, 0, 2, 1, 1);
     gtk_grid_attach(GTK_GRID(grid), to_entry, 1, 2, 1, 1);
 
-    gtk_widget_show_all(grid);
-
-    GtkWidget *content_area = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
-    gtk_container_add(GTK_CONTAINER(content_area), grid);
+    GtkWidget *toolbar_view = adw_toolbar_view_new();
+    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar_view), GTK_WIDGET(header_bar));
+    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar_view), grid);
+    adw_window_set_content(ADW_WINDOW(dialog), toolbar_view);
+    gtk_window_set_default_widget(GTK_WINDOW(dialog), ok_button);
 
     char fromstr[32];
     char tostr[32];
@@ -165,26 +215,32 @@ static TimeDialog build_time_dialog(void)
         strcpy(fromstr, "-");
         strcpy(tostr, "-");
     }
-    gtk_entry_set_text(GTK_ENTRY(from_entry), fromstr);
-    gtk_entry_set_text(GTK_ENTRY(to_entry), tostr);
+    gtk_editable_set_text(GTK_EDITABLE(from_entry), fromstr);
+    gtk_editable_set_text(GTK_EDITABLE(to_entry), tostr);
 
-    TimeDialog result = {
-        .dialog = dialog,
-        .from_entry = from_entry,
-        .to_entry = to_entry,
-    };
+    TimeDialog *result = g_new0(TimeDialog, 1);
+    result->dialog = dialog;
+    result->from_entry = from_entry;
+    result->to_entry = to_entry;
+
+    g_object_set_data_full(G_OBJECT(dialog), "time-dialog", result, g_free);
+
+    g_signal_connect(cancel_button, "clicked", G_CALLBACK(time_dialog_cancel), result);
+    g_signal_connect(ok_button, "clicked", G_CALLBACK(time_dialog_accept), result);
+
+    GtkShortcut *escape =
+        gtk_shortcut_new(gtk_keyval_trigger_new(GDK_KEY_Escape, GDK_NO_MODIFIER_MASK),
+                         gtk_callback_action_new(time_dialog_close_shortcut, NULL, NULL));
+    GtkEventController *shortcuts = gtk_shortcut_controller_new();
+    gtk_shortcut_controller_add_shortcut(GTK_SHORTCUT_CONTROLLER(shortcuts), escape);
+    gtk_widget_add_controller(dialog, shortcuts);
 
     return result;
 }
 
 void show_time_dialog(void)
 {
-    TimeDialog dialog = build_time_dialog();
+    TimeDialog *dialog = build_time_dialog();
 
-    if (gtk_dialog_run(GTK_DIALOG(dialog.dialog)) == GTK_RESPONSE_OK) {
-        from_entry_callback(NULL, dialog.from_entry);
-        to_entry_callback(NULL, dialog.to_entry);
-    }
-
-    gtk_widget_destroy(dialog.dialog);
+    gtk_window_present(GTK_WINDOW(dialog->dialog));
 }

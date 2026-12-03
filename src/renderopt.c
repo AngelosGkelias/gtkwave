@@ -32,35 +32,68 @@ static gdouble px[] = {11.00, 11.68, 14.00, 8.50, 8.26};
 static gdouble py[] = {8.50, 8.26, 8.50, 6.57, 5.84};
 
 /*
+ * GTK4 note: GtkComboBoxText is a deprecated GTK3 convenience widget.  The
+ * drop-downs below use GtkDropDown + GtkStringList, which is the native GTK4
+ * list-selection API (and also behaves correctly with touch and keyboard).
+ */
+static GtkWidget *dropdown_new(const char *const *items, guint n_items)
+{
+    GtkStringList *model = gtk_string_list_new(NULL);
+    GtkWidget *dropdown;
+    guint i;
+
+    for (i = 0; i < n_items; i++) {
+        gtk_string_list_append(model, items[i]);
+    }
+
+    /* gtk_drop_down_new() takes ownership of the model. */
+    dropdown = gtk_drop_down_new(G_LIST_MODEL(model), NULL);
+
+    return dropdown;
+}
+
+static int dropdown_selected(GtkWidget *dropdown)
+{
+    return (int)gtk_drop_down_get_selected(GTK_DROP_DOWN(dropdown));
+}
+
+/*
  * button/menu/entry activations..
  */
-static void render_clicked(GtkComboBox *widget, gpointer user_data)
+static void render_clicked(GObject *object, GParamSpec *pspec, gpointer user_data)
 {
+    (void)pspec;
     (void)user_data;
 
-    GtkComboBox *combo_box = widget;
-    int which = gtk_combo_box_get_active(combo_box);
+    int which = dropdown_selected(GTK_WIDGET(object));
     int i;
 
     for (i = 0; i < 4; i++)
         GLOBALS->target_mutex_renderopt_c_1[i] = 0;
 
-    i = which;
-    GLOBALS->target_mutex_renderopt_c_1[i] = 1; /* mark our choice */
+    if (which < 0 || which > 3) {
+        which = 0;
+    }
 
-    DEBUG(printf("picked: %s\n", render_targets[i]));
+    GLOBALS->target_mutex_renderopt_c_1[which] = 1; /* mark our choice */
+
+    DEBUG(printf("picked: %s\n", render_targets[which]));
 }
 
-static void pagesize_clicked(GtkComboBox *widget, gpointer user_data)
+static void pagesize_clicked(GObject *object, GParamSpec *pspec, gpointer user_data)
 {
+    (void)pspec;
     (void)user_data;
 
-    GtkComboBox *combo_box = widget;
-    int which = gtk_combo_box_get_active(combo_box);
+    int which = dropdown_selected(GTK_WIDGET(object));
     int i;
 
     for (i = 0; i < 5; i++)
         GLOBALS->page_mutex_renderopt_c_1[i] = 0;
+
+    if (which < 0 || which > 4) {
+        which = 0;
+    }
 
     GLOBALS->page_size_type_renderopt_c_1 = which;
     GLOBALS->page_mutex_renderopt_c_1[GLOBALS->page_size_type_renderopt_c_1] =
@@ -69,21 +102,24 @@ static void pagesize_clicked(GtkComboBox *widget, gpointer user_data)
     DEBUG(printf("picked: %s\n", page_size[GLOBALS->page_size_type_renderopt_c_1]));
 }
 
-static void rendertype_clicked(GtkComboBox *widget, gpointer user_data)
+static void rendertype_clicked(GObject *object, GParamSpec *pspec, gpointer user_data)
 {
+    (void)pspec;
     (void)user_data;
 
-    GtkComboBox *combo_box = widget;
-    int which = gtk_combo_box_get_active(combo_box);
+    int which = dropdown_selected(GTK_WIDGET(object));
     int i;
 
     for (i = 0; i < 3; i++)
         GLOBALS->render_mutex_renderopt_c_1[i] = 0;
 
-    i = which;
-    GLOBALS->render_mutex_renderopt_c_1[i] = 1; /* mark our choice */
+    if (which < 0 || which > 1) {
+        which = 0;
+    }
 
-    DEBUG(printf("picked: %s\n", render_type[i]));
+    GLOBALS->render_mutex_renderopt_c_1[which] = 1; /* mark our choice */
+
+    DEBUG(printf("picked: %s\n", render_type[which]));
 }
 
 static void ps_print_cleanup(GtkWidget *widget, gpointer data)
@@ -210,7 +246,9 @@ static void mif_print_cleanup(GtkWidget *widget, gpointer data)
 }
 
 #ifdef WAVE_GTK_UNIX_PRINT
-static void wave_GtkPrintJobCompleteFunc(GtkPrintJob *print_job, gpointer user_data, GError *error)
+static void wave_GtkPrintJobCompleteFunc(GtkPrintJob *print_job,
+                                        gpointer user_data,
+                                        const GError *error)
 {
     (void)print_job;
     (void)error;
@@ -225,39 +263,28 @@ static void wave_GtkPrintJobCompleteFunc(GtkPrintJob *print_job, gpointer user_d
         unlink(user_data);
     }
 }
-#endif
 
-static void unix_print_cleanup(GtkWidget *widget, gpointer data)
+static void unix_print_response(GtkPrintUnixDialog *dialog, gint response, gpointer user_data)
 {
-    (void)widget;
-    (void)data;
+    (void)user_data;
 
-#ifdef WAVE_GTK_UNIX_PRINT
-    GtkWidget *ropt =
-        gtk_print_unix_dialog_new("GTK Print UNIX Options", GTK_WINDOW(GLOBALS->mainwindow));
-    gint gd_rc;
+    if (response == GTK_RESPONSE_OK) {
+        GtkPrinter *gp = gtk_print_unix_dialog_get_selected_printer(dialog);
+        GtkPrintSettings *gprs = gtk_print_unix_dialog_get_settings(dialog);
+        GtkPageSetup *gps = gtk_print_unix_dialog_get_page_setup(dialog);
+        GtkPrintJob *gpj;
 
-    if (GLOBALS->gprs) {
-        gtk_print_unix_dialog_set_settings(GTK_PRINT_UNIX_DIALOG(ropt), GLOBALS->gprs);
-    }
-    if (GLOBALS->gps) {
-        gtk_print_unix_dialog_set_page_setup(GTK_PRINT_UNIX_DIALOG(ropt), GLOBALS->gps);
-    }
+        if (gp == NULL) {
+            status_text("No printer selected.");
+            gtk_window_destroy(GTK_WINDOW(dialog));
+            return;
+        }
 
-    gtk_print_unix_dialog_set_manual_capabilities(GTK_PRINT_UNIX_DIALOG(ropt),
-                                                  GTK_PRINT_CAPABILITY_GENERATE_PS |
-                                                      GTK_PRINT_CAPABILITY_COPIES);
-
-#ifdef MAC_INTEGRATION
-    osx_menu_sensitivity(FALSE);
-#endif
-
-    gd_rc = gtk_dialog_run(GTK_DIALOG(ropt));
-    if (gd_rc == GTK_RESPONSE_OK) {
-        GtkPrinter *gp = gtk_print_unix_dialog_get_selected_printer(GTK_PRINT_UNIX_DIALOG(ropt));
-        GtkPrintSettings *gprs = gtk_print_unix_dialog_get_settings(GTK_PRINT_UNIX_DIALOG(ropt));
-        GtkPageSetup *gps = gtk_print_unix_dialog_get_page_setup(GTK_PRINT_UNIX_DIALOG(ropt));
-        GtkPrintJob *gpj = gtk_print_job_new(GLOBALS->loaded_file_name, gp, gprs, gps);
+        gpj = gtk_print_job_new(GLOBALS->loaded_file_name ? GLOBALS->loaded_file_name
+                                                          : "GTKWave",
+                                gp,
+                                gprs,
+                                gps);
         gboolean job_stat;
         GError *job_error = NULL;
         FILE *wave;
@@ -289,9 +316,18 @@ static void unix_print_cleanup(GtkWidget *widget, gpointer data)
                                        (GtkPrintJobCompleteFunc)wave_GtkPrintJobCompleteFunc,
                                        GLOBALS->gp_tfn,
                                        NULL);
+                    if (GLOBALS->gprs)
+                        g_object_unref(GLOBALS->gprs);
+                    if (GLOBALS->gps)
+                        g_object_unref(GLOBALS->gps);
                     GLOBALS->gprs = gtk_print_settings_copy(gprs);
                     GLOBALS->gps = gtk_page_setup_copy(gps);
                 } else {
+                    fprintf(stderr,
+                            "GTKWAVE | ERROR: could not attach PS source file: %s\n",
+                            job_error ? job_error->message : "unknown error");
+                    g_clear_error(&job_error);
+                    g_object_unref(gpj);
                     unlink(GLOBALS->gp_tfn);
                 }
             }
@@ -302,18 +338,52 @@ static void unix_print_cleanup(GtkWidget *widget, gpointer data)
             if (fd_dummy >= 0)
                 close(fd_dummy);
         } else {
+            g_object_unref(gpj);
             status_text("gtk_printer_accepts_ps() == FALSE, cannot print.");
         }
-    } else if (gd_rc == GTK_RESPONSE_APPLY) {
+    } else if (response == GTK_RESPONSE_APPLY) {
         status_text("Preview not available.");
     }
 
-    gtk_widget_destroy(ropt);
-
-#ifdef MAC_INTEGRATION
-    osx_menu_sensitivity(TRUE);
+    gtk_window_destroy(GTK_WINDOW(dialog));
+}
 #endif
 
+static void unix_print_cleanup(GtkWidget *widget, gpointer data)
+{
+    (void)widget;
+    (void)data;
+
+#ifdef WAVE_GTK_UNIX_PRINT
+    GtkWidget *ropt =
+        gtk_print_unix_dialog_new("GTK Print UNIX Options", GTK_WINDOW(GLOBALS->mainwindow));
+
+    if (GLOBALS->gprs) {
+        gtk_print_unix_dialog_set_settings(GTK_PRINT_UNIX_DIALOG(ropt), GLOBALS->gprs);
+    }
+    if (GLOBALS->gps) {
+        gtk_print_unix_dialog_set_page_setup(GTK_PRINT_UNIX_DIALOG(ropt), GLOBALS->gps);
+    }
+
+    gtk_print_unix_dialog_set_manual_capabilities(GTK_PRINT_UNIX_DIALOG(ropt),
+                                                  GTK_PRINT_CAPABILITY_GENERATE_PS |
+                                                      GTK_PRINT_CAPABILITY_COPIES);
+
+#ifdef MAC_INTEGRATION
+    osx_menu_sensitivity(FALSE);
+#endif
+
+    /*
+     * gtk_dialog_run() was removed in GTK4.  Drive the print dialog
+     * asynchronously through its response signal instead of spinning a nested
+     * main loop.
+     */
+    gtkwave_signal_connect(ropt,
+                           "response",
+                           G_CALLBACK(unix_print_response),
+                           NULL);
+    gtk_window_set_modal(GTK_WINDOW(ropt), TRUE);
+    gtk_window_present(GTK_WINDOW(ropt));
 #endif
 }
 
@@ -346,19 +416,45 @@ static void ok_callback(void)
     }
 }
 
-static void destroy_callback(GtkWidget *widget, GtkWidget *nothing)
+static void ok_clicked(GtkButton *button, gpointer user_data)
 {
-    (void)widget;
-    (void)nothing;
+    (void)button;
+    (void)user_data;
 
+    ok_callback();
+}
+
+static void renderbox_dismiss(void)
+{
     GLOBALS->is_active_renderopt_c_3 = 0;
-    gtk_widget_destroy(GLOBALS->window_renderopt_c_6);
     GLOBALS->window_renderopt_c_6 = NULL;
+}
+
+static gboolean renderbox_close_request(GtkWindow *window, gpointer user_data)
+{
+    (void)window;
+    (void)user_data;
+
+    renderbox_dismiss();
+    return FALSE; /* let GTK destroy the window */
+}
+
+static void exit_clicked(GtkButton *button, gpointer user_data)
+{
+    (void)button;
+    (void)user_data;
+
+    GtkWindow *window = GTK_WINDOW(GLOBALS->window_renderopt_c_6);
+
+    renderbox_dismiss();
+    if (window != NULL) {
+        gtk_window_destroy(window);
+    }
 }
 
 void renderbox(const char *title)
 {
-    GtkWidget *vbox, *hbox, *small_hbox;
+    GtkWidget *window, *vbox, *hbox, *small_hbox;
     GtkWidget *button1, *button2;
     int i;
 
@@ -381,7 +477,7 @@ void renderbox(const char *title)
             s3 = wave_script_args_fgetmalloc_stripspaces(GLOBALS->wave_script_args);
 
         if (s1 && s2 && s3) {
-            memset(GLOBALS->target_mutex_renderopt_c_1, 0, 2);
+            memset(GLOBALS->target_mutex_renderopt_c_1, 0, sizeof(GLOBALS->target_mutex_renderopt_c_1));
             GLOBALS->target_mutex_renderopt_c_1[0] = 1; /* PS */
 #ifdef WAVE_GTK_UNIX_PRINT
             for (i = 0; i < 4; i++)
@@ -391,31 +487,31 @@ void renderbox(const char *title)
             {
                 if (!strcmp(s1, render_targets[i])) {
                     fprintf(stderr, "GTKWAVE | Print using '%s'\n", render_targets[i]);
-                    memset(GLOBALS->target_mutex_renderopt_c_1, 0, 4);
+                    memset(GLOBALS->target_mutex_renderopt_c_1, 0, sizeof(GLOBALS->target_mutex_renderopt_c_1));
                     GLOBALS->target_mutex_renderopt_c_1[i] = 1;
                     break;
                 }
             }
 
-            memset(GLOBALS->page_mutex_renderopt_c_1, 0, 5);
+            memset(GLOBALS->page_mutex_renderopt_c_1, 0, sizeof(GLOBALS->page_mutex_renderopt_c_1));
             GLOBALS->page_mutex_renderopt_c_1[0] = 1; /* 8.5 x 11 */
             GLOBALS->page_size_type_renderopt_c_1 = 0;
             for (i = 0; i < 5; i++) {
                 if (!strcmp(s2, page_size[i])) {
                     fprintf(stderr, "GTKWAVE | Print using '%s'\n", page_size[i]);
-                    memset(GLOBALS->page_mutex_renderopt_c_1, 0, 5);
+                    memset(GLOBALS->page_mutex_renderopt_c_1, 0, sizeof(GLOBALS->page_mutex_renderopt_c_1));
                     GLOBALS->page_mutex_renderopt_c_1[i] = 1;
                     GLOBALS->page_size_type_renderopt_c_1 = i;
                     break;
                 }
             }
 
-            memset(GLOBALS->render_mutex_renderopt_c_1, 0, 3);
+            memset(GLOBALS->render_mutex_renderopt_c_1, 0, sizeof(GLOBALS->render_mutex_renderopt_c_1));
             GLOBALS->render_mutex_renderopt_c_1[0] = 1; /* Full */
             for (i = 0; i < 2; i++) {
                 if (!strcmp(s3, render_type[i])) {
                     fprintf(stderr, "GTKWAVE | Print using '%s'\n", render_type[i]);
-                    memset(GLOBALS->render_mutex_renderopt_c_1, 0, 3);
+                    memset(GLOBALS->render_mutex_renderopt_c_1, 0, sizeof(GLOBALS->render_mutex_renderopt_c_1));
                     GLOBALS->render_mutex_renderopt_c_1[i] = 1;
                     break;
                 }
@@ -435,7 +531,7 @@ void renderbox(const char *title)
 
     if (GLOBALS->is_active_renderopt_c_3) {
         if (GLOBALS->window_renderopt_c_6) {
-            gdk_window_raise(gtk_widget_get_window(GLOBALS->window_renderopt_c_6));
+            gtk_window_present(GTK_WINDOW(GLOBALS->window_renderopt_c_6));
         }
         return;
     }
@@ -443,98 +539,110 @@ void renderbox(const char *title)
     GLOBALS->is_active_renderopt_c_3 = 1;
 
     /* create a new window */
-    GLOBALS->window_renderopt_c_6 =
-        gtk_window_new(GLOBALS->disable_window_manager ? GTK_WINDOW_POPUP : GTK_WINDOW_TOPLEVEL);
-    install_focus_cb(GLOBALS->window_renderopt_c_6,
-                     ((char *)&GLOBALS->window_renderopt_c_6) - ((char *)GLOBALS));
+    window = gtk_window_new();
+    GLOBALS->window_renderopt_c_6 = window;
 
-    gtk_window_set_title(GTK_WINDOW(GLOBALS->window_renderopt_c_6), title);
-    gtk_widget_set_size_request(GTK_WIDGET(GLOBALS->window_renderopt_c_6), 420, -1);
-    gtkwave_signal_connect(GLOBALS->window_renderopt_c_6,
-                           "delete_event",
-                           (GCallback)destroy_callback,
+    if (GLOBALS->disable_window_manager) {
+        gtk_window_set_decorated(GTK_WINDOW(window), FALSE);
+    }
+
+    gtk_window_set_title(GTK_WINDOW(window), title);
+    gtk_window_set_default_size(GTK_WINDOW(window), 420, -1);
+    gtk_window_set_resizable(GTK_WINDOW(window), FALSE);
+
+    if (GLOBALS->mainwindow != NULL && !GLOBALS->disable_window_manager) {
+        gtk_window_set_transient_for(GTK_WINDOW(window), GTK_WINDOW(GLOBALS->mainwindow));
+    }
+
+    gtkwave_signal_connect(window,
+                           "close-request",
+                           G_CALLBACK(renderbox_close_request),
                            NULL);
-    gtk_window_set_resizable(GTK_WINDOW(GLOBALS->window_renderopt_c_6), FALSE);
 
-    vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_container_add(GTK_CONTAINER(GLOBALS->window_renderopt_c_6), vbox);
-    gtk_widget_show(vbox);
+    vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_set_margin_top(vbox, 12);
+    gtk_widget_set_margin_bottom(vbox, 12);
+    gtk_widget_set_margin_start(vbox, 12);
+    gtk_widget_set_margin_end(vbox, 12);
+    gtk_window_set_child(GTK_WINDOW(window), vbox);
 
-    small_hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    small_hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_box_set_homogeneous(GTK_BOX(small_hbox), TRUE);
-    gtk_widget_show(small_hbox);
 
-    GtkWidget *combo_box = gtk_combo_box_text_new();
+    GtkWidget *dropdown = dropdown_new(render_targets,
+#ifdef WAVE_GTK_UNIX_PRINT
+                                       4
+#else
+                                       3
+#endif
+    );
 
     for (i = 0; i < 4; i++) {
         GLOBALS->target_mutex_renderopt_c_1[i] = 0;
-
-#ifndef WAVE_GTK_UNIX_PRINT
-        if (i == 3) {
-            break;
-        }
-#endif
-
-        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo_box), render_targets[i]);
     }
 
     GLOBALS->target_mutex_renderopt_c_1[0] = 1; /* "ps" */
-    gtk_combo_box_set_active(GTK_COMBO_BOX(combo_box), 0);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(dropdown), 0);
 
-    gtk_widget_show(combo_box);
-    gtk_box_pack_start(GTK_BOX(small_hbox), combo_box, TRUE, FALSE, 0);
-    g_signal_connect(combo_box, "changed", G_CALLBACK(render_clicked), NULL);
+    gtk_widget_set_hexpand(dropdown, TRUE);
+    gtk_box_append(GTK_BOX(small_hbox), dropdown);
+    gtkwave_signal_connect(dropdown,
+                           "notify::selected",
+                           G_CALLBACK(render_clicked),
+                           NULL);
 
-    combo_box = gtk_combo_box_text_new();
+    dropdown = dropdown_new(page_size, 5);
 
     for (i = 0; i < 5; i++) {
-        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo_box), page_size[i]);
         GLOBALS->page_mutex_renderopt_c_1[i] = 0;
     }
 
     GLOBALS->page_mutex_renderopt_c_1[0] = 1; /* "letter" */
-    gtk_combo_box_set_active(GTK_COMBO_BOX(combo_box), 0);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(dropdown), 0);
 
-    gtk_widget_show(combo_box);
-    gtk_box_pack_start(GTK_BOX(small_hbox), combo_box, TRUE, FALSE, 0);
-    g_signal_connect(combo_box, "changed", G_CALLBACK(pagesize_clicked), NULL);
+    gtk_widget_set_hexpand(dropdown, TRUE);
+    gtk_box_append(GTK_BOX(small_hbox), dropdown);
+    gtkwave_signal_connect(dropdown,
+                           "notify::selected",
+                           G_CALLBACK(pagesize_clicked),
+                           NULL);
 
-    gtk_box_pack_start(GTK_BOX(vbox), small_hbox, FALSE, FALSE, 0);
-
-    combo_box = gtk_combo_box_text_new();
+    dropdown = dropdown_new(render_type, 2);
 
     for (i = 0; i < 2; i++) {
-        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo_box), render_type[i]);
         GLOBALS->render_mutex_renderopt_c_1[i] = 0;
     }
 
     GLOBALS->render_mutex_renderopt_c_1[0] = 1; /* "full" */
-    gtk_combo_box_set_active(GTK_COMBO_BOX(combo_box), 0);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(dropdown), 0);
 
-    gtk_widget_show(combo_box);
-    gtk_box_pack_start(GTK_BOX(small_hbox), combo_box, TRUE, FALSE, 0);
-    g_signal_connect(combo_box, "changed", G_CALLBACK(rendertype_clicked), NULL);
+    gtk_widget_set_hexpand(dropdown, TRUE);
+    gtk_box_append(GTK_BOX(small_hbox), dropdown);
+    gtkwave_signal_connect(dropdown,
+                           "notify::selected",
+                           G_CALLBACK(rendertype_clicked),
+                           NULL);
 
-    hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_box_append(GTK_BOX(vbox), small_hbox);
+
+    hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_box_set_homogeneous(GTK_BOX(hbox), TRUE);
-    gtk_widget_show(hbox);
-
-    gtk_box_pack_start(GTK_BOX(vbox), hbox, FALSE, FALSE, 0);
+    gtk_widget_set_margin_top(hbox, 6);
 
     button1 = gtk_button_new_with_label("Select Output File");
     gtk_widget_set_size_request(button1, 100, -1);
-    gtkwave_signal_connect(button1, "clicked", G_CALLBACK(ok_callback), NULL);
-    gtk_widget_show(button1);
-    gtk_container_add(GTK_CONTAINER(hbox), button1);
-    gtk_widget_set_can_default(button1, TRUE);
-    gtkwave_signal_connect_object(button1, "realize", (GCallback)gtk_widget_grab_default, button1);
+    gtkwave_signal_connect(button1, "clicked", G_CALLBACK(ok_clicked), NULL);
+    gtk_widget_set_receives_default(button1, TRUE);
+    gtk_box_append(GTK_BOX(hbox), button1);
 
     button2 = gtk_button_new_with_label("Exit");
     gtk_widget_set_size_request(button2, 100, -1);
-    gtkwave_signal_connect(button2, "clicked", G_CALLBACK(destroy_callback), NULL);
-    gtk_widget_set_can_default(button2, TRUE);
-    gtk_widget_show(button2);
-    gtk_container_add(GTK_CONTAINER(hbox), button2);
+    gtkwave_signal_connect(button2, "clicked", G_CALLBACK(exit_clicked), NULL);
+    gtk_widget_set_receives_default(button2, TRUE);
+    gtk_box_append(GTK_BOX(hbox), button2);
 
-    gtk_widget_show(GLOBALS->window_renderopt_c_6);
+    gtk_box_append(GTK_BOX(vbox), hbox);
+
+    gtk_window_set_default_widget(GTK_WINDOW(window), button1);
+    gtk_window_present(GTK_WINDOW(window));
 }

@@ -111,7 +111,7 @@ GwTime unformat_time(const char *s, char dim)
     const char *compar = ".+eE";
     int compar_len = strlen(compar);
     int i;
-    char *pnt;
+    const char *pnt;
 
     if ((*s == 'M') || (*s == 'm')) {
         if (bijective_marker_id_string_len(s + 1)) {
@@ -139,7 +139,7 @@ GwTime unformat_time(const char *s, char dim)
 
 void reformat_time_simple(char *buf, GwTime val, char dim)
 {
-    char *pnt;
+    const char *pnt;
     int i, offset;
 
     if (val < GW_TIME_CONSTANT(0)) {
@@ -261,17 +261,23 @@ void update_time_box(void)
         }
     }
 
-    // TODO: reenable marker locking
-    // if (GLOBALS->named_marker_lock_idx > -1) {
-    //     if (GLOBALS->tims.marker >= 0) {
-    //         int ent_idx = GLOBALS->named_marker_lock_idx;
+    if (GLOBALS->named_marker_lock_idx > -1 && gw_marker_is_enabled(primary_marker)) {
+        GwNamedMarkers *markers = gw_project_get_named_markers(GLOBALS->project);
+        GwMarker *locked_marker = gw_named_markers_get(
+            markers, (guint)GLOBALS->named_marker_lock_idx);
 
-    //         if (GLOBALS->named_markers[ent_idx] != GLOBALS->tims.marker) {
-    //             GLOBALS->named_markers[ent_idx] = GLOBALS->tims.marker;
-    //             gw_wave_view_force_redraw(GW_WAVE_VIEW(GLOBALS->wavearea));
-    //         }
-    //     }
-    // }
+        if (locked_marker == NULL || !gw_marker_is_enabled(locked_marker)) {
+            /* The marker was deleted/disabled through another path: stop
+             * following it instead of silently re-enabling it here. */
+            GLOBALS->named_marker_lock_idx = -1;
+        } else if (gw_marker_get_position(locked_marker) !=
+                   gw_marker_get_position(primary_marker)) {
+            gw_marker_set_position(locked_marker, gw_marker_get_position(primary_marker));
+            if (GLOBALS->wavearea != NULL) {
+                gw_wave_view_force_redraw(GW_WAVE_VIEW(GLOBALS->wavearea));
+            }
+        }
+    }
 }
 
 void update_currenttime(GwTime val)

@@ -200,7 +200,7 @@ static void enter_callback(GtkWidget *widget, gpointer strace_tmp)
         s->string = NULL;
     }
 
-    entry_text = gtk_entry_get_text(GTK_ENTRY(widget));
+    entry_text = gtk_editable_get_text(GTK_EDITABLE(widget));
     entry_text = entry_text ? entry_text : "";
     DEBUG(printf("Trace %s Entry contents: %s\n", s->trace->name, entry_text));
 
@@ -282,8 +282,23 @@ static void destroy_callback(GtkWidget *widget, GtkWidget *nothing)
 
     free_straces();
     GLOBALS->strace_ctx->ptr_mark_count_label_strace_c_1 = NULL;
-    gtk_widget_destroy(GLOBALS->strace_ctx->window_strace_c_10);
+    if (GLOBALS->strace_ctx->window_strace_c_10) {
+        gtk_window_destroy(GTK_WINDOW(GLOBALS->strace_ctx->window_strace_c_10));
+        GLOBALS->strace_ctx->window_strace_c_10 = NULL;
+    }
+}
+
+static gboolean close_request_callback(GtkWindow *window, gpointer nothing)
+{
+    (void)nothing;
+
+    GET_WV_STRACE_CURWIN(window);
+
+    /* GTK4 destroys the window after this handler returns FALSE. */
+    free_straces();
+    GLOBALS->strace_ctx->ptr_mark_count_label_strace_c_1 = NULL;
     GLOBALS->strace_ctx->window_strace_c_10 = NULL;
+    return (FALSE);
 }
 
 /* update mark count label on pattern search dialog */
@@ -336,14 +351,9 @@ void tracesearchbox(const char *title, GCallback func, gpointer data)
     GLOBALS->strace_current_window = (int)(intptr_t)data; /* arg for which search box going in */
     GLOBALS->strace_ctx = &GLOBALS->strace_windows[GLOBALS->strace_current_window];
 
-    /* fix problem where ungrab doesn't occur if button pressed + simultaneous accelerator key
-     * occurs */
-    if (GLOBALS->in_button_press_wavewindow_c_1) {
-        XXX_gdk_pointer_ungrab(GDK_CURRENT_TIME);
-    }
-
     if (GLOBALS->strace_ctx->straces) {
-        gdk_window_raise(gtk_widget_get_window(GLOBALS->strace_ctx->window_strace_c_10));
+        if (GLOBALS->strace_ctx->window_strace_c_10)
+            gtk_window_present(GTK_WINDOW(GLOBALS->strace_ctx->window_strace_c_10));
         return; /* is already active */
     }
 
@@ -351,42 +361,39 @@ void tracesearchbox(const char *title, GCallback func, gpointer data)
     numtraces = 0;
 
     /* create a new window */
-    GLOBALS->strace_ctx->window_strace_c_10 =
-        gtk_window_new(GLOBALS->disable_window_manager ? GTK_WINDOW_POPUP : GTK_WINDOW_TOPLEVEL);
-
-    GLOBALS->strace_windows[GLOBALS->strace_current_window].window_strace_c_10 =
-        gtk_window_new(GLOBALS->disable_window_manager ? GTK_WINDOW_POPUP : GTK_WINDOW_TOPLEVEL);
+    GLOBALS->strace_ctx->window_strace_c_10 = gtk_window_new();
+    if (GLOBALS->disable_window_manager)
+        gtk_window_set_decorated(GTK_WINDOW(GLOBALS->strace_ctx->window_strace_c_10), FALSE);
     install_focus_cb(
-        GLOBALS->strace_windows[GLOBALS->strace_current_window].window_strace_c_10,
+        GLOBALS->strace_ctx->window_strace_c_10,
         ((char *)&GLOBALS->strace_windows[GLOBALS->strace_current_window].window_strace_c_10) -
             ((char *)GLOBALS));
 
     gtk_window_set_title(GTK_WINDOW(GLOBALS->strace_ctx->window_strace_c_10), title);
-    gtk_widget_set_size_request(GTK_WIDGET(GLOBALS->strace_ctx->window_strace_c_10), 420, -1);
-    gtkwave_signal_connect(GLOBALS->strace_ctx->window_strace_c_10,
-                           "delete_event",
-                           (GCallback)destroy_callback,
-                           NULL);
+    gtk_window_set_default_size(GTK_WINDOW(GLOBALS->strace_ctx->window_strace_c_10), 420, -1);
+    g_signal_connect(GLOBALS->strace_ctx->window_strace_c_10,
+                     "close-request",
+                     G_CALLBACK(close_request_callback),
+                     NULL);
     WV_STRACE_CURWIN(GLOBALS->strace_ctx->window_strace_c_10);
 
     vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
-    gtk_container_add(GTK_CONTAINER(GLOBALS->strace_ctx->window_strace_c_10), vbox);
-    gtk_container_set_border_width(GTK_CONTAINER(GLOBALS->strace_ctx->window_strace_c_10), 12);
-    gtk_widget_show(vbox);
+    gtk_widget_set_margin_start(vbox, 12);
+    gtk_widget_set_margin_end(vbox, 12);
+    gtk_widget_set_margin_top(vbox, 12);
+    gtk_widget_set_margin_bottom(vbox, 12);
+    gtk_window_set_child(GTK_WINDOW(GLOBALS->strace_ctx->window_strace_c_10), vbox);
 
     vbox_g = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_show(vbox_g);
 
     frame = gtk_frame_new(NULL);
-    gtk_widget_show(frame);
 
     small_hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_widget_show(small_hbox);
 
     label = gtk_label_new("Logical Operation");
     gtk_label_set_xalign(GTK_LABEL(label), 0.0);
-    gtk_widget_show(label);
-    gtk_box_pack_start(GTK_BOX(small_hbox), label, TRUE, TRUE, 0);
+    gtk_widget_set_hexpand(label, TRUE);
+    gtk_box_append(GTK_BOX(small_hbox), label);
 
     GtkWidget *combo_box = gtk_combo_box_text_new();
 
@@ -401,19 +408,19 @@ void tracesearchbox(const char *title, GCallback func, gpointer data)
     WV_STRACE_CURWIN(combo_box);
     g_signal_connect(combo_box, "changed", G_CALLBACK(logical_clicked), NULL);
 
-    gtk_box_pack_start(GTK_BOX(small_hbox), combo_box, FALSE, FALSE, 0);
-    gtk_widget_show(combo_box);
+    gtk_box_append(GTK_BOX(small_hbox), combo_box);
 
-    gtk_box_pack_start(GTK_BOX(vbox), small_hbox, FALSE, FALSE, 0);
+    gtk_box_append(GTK_BOX(vbox), small_hbox);
 
-    scrolled_win = gtk_scrolled_window_new(NULL, NULL);
-    gtk_widget_set_size_request(GTK_WIDGET(scrolled_win), -1, 300);
+    scrolled_win = gtk_scrolled_window_new();
+    gtk_widget_set_size_request(scrolled_win, -1, 300);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled_win),
                                    GTK_POLICY_AUTOMATIC,
                                    GTK_POLICY_AUTOMATIC);
-    gtk_widget_show(scrolled_win);
-    gtk_container_add(GTK_CONTAINER(frame), scrolled_win);
-    gtk_box_pack_start(GTK_BOX(vbox), frame, TRUE, TRUE, 0);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled_win), vbox_g);
+    gtk_frame_set_child(GTK_FRAME(frame), scrolled_win);
+    gtk_widget_set_vexpand(frame, TRUE);
+    gtk_box_append(GTK_BOX(vbox), frame);
 
     for (t = GLOBALS->traces.first; t; t = t->t_next) {
         struct strace *s;
@@ -425,8 +432,7 @@ void tracesearchbox(const char *title, GCallback func, gpointer data)
 
         if (numtraces > 0) {
             separator = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
-            gtk_widget_show(separator);
-            gtk_box_pack_start(GTK_BOX(vbox_g), separator, FALSE, FALSE, 0);
+            gtk_box_append(GTK_BOX(vbox_g), separator);
         }
 
         numtraces++;
@@ -441,16 +447,17 @@ void tracesearchbox(const char *title, GCallback func, gpointer data)
         s->trace = t;
 
         small_hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-        gtk_widget_show(small_hbox);
-        gtk_container_set_border_width(GTK_CONTAINER(small_hbox), 6);
+        gtk_widget_set_margin_start(small_hbox, 6);
+        gtk_widget_set_margin_end(small_hbox, 6);
+        gtk_widget_set_margin_top(small_hbox, 6);
+        gtk_widget_set_margin_bottom(small_hbox, 6);
 
         label = gtk_label_new(t->name);
-        gtk_widget_show(label);
         gtk_label_set_xalign(GTK_LABEL(label), 0.0);
         gtk_widget_set_margin_top(label, 6);
         gtk_widget_set_margin_start(label, 6);
         gtk_widget_set_margin_end(label, 6);
-        gtk_box_pack_start(GTK_BOX(vbox_g), label, FALSE, FALSE, 0);
+        gtk_box_append(GTK_BOX(vbox_g), label);
 
         combo_box = gtk_combo_box_text_new();
         for (i = 0; i < WAVE_STYPE_COUNT; i++) {
@@ -460,20 +467,17 @@ void tracesearchbox(const char *title, GCallback func, gpointer data)
         WV_STRACE_CURWIN(combo_box);
         gtk_combo_box_set_active(GTK_COMBO_BOX(combo_box), 0);
         g_signal_connect(combo_box, "changed", G_CALLBACK(stype_clicked), s);
-        gtk_widget_show(combo_box);
-        gtk_box_pack_start(GTK_BOX(small_hbox), combo_box, FALSE, TRUE, 0);
+        gtk_box_append(GTK_BOX(small_hbox), combo_box);
 
         entry = X_gtk_entry_new_with_max_length(257); /* %+256ch */
         gtkwave_signal_connect(entry, "activate", G_CALLBACK(enter_callback), s);
         gtkwave_signal_connect(entry, "changed", G_CALLBACK(enter_callback), s);
         WV_STRACE_CURWIN(entry);
+        gtk_widget_set_hexpand(entry, TRUE);
 
-        gtk_box_pack_start(GTK_BOX(small_hbox), entry, TRUE, TRUE, 0);
-        gtk_widget_show(entry);
-        gtk_box_pack_start(GTK_BOX(vbox_g), small_hbox, FALSE, FALSE, 0);
+        gtk_box_append(GTK_BOX(small_hbox), entry);
+        gtk_box_append(GTK_BOX(vbox_g), small_hbox);
     }
-
-    gtk_container_add(GTK_CONTAINER(scrolled_win), vbox_g); /* removes gtk3 deprecated warning */
 
     label_group = gtk_size_group_new(GTK_SIZE_GROUP_HORIZONTAL);
 
@@ -485,24 +489,23 @@ void tracesearchbox(const char *title, GCallback func, gpointer data)
 
         label = gtk_label_new("Time range");
         gtk_label_set_xalign(GTK_LABEL(label), 0.0);
-        gtk_box_pack_start(GTK_BOX(time_range_hbox), label, TRUE, TRUE, 0);
+        gtk_widget_set_hexpand(label, TRUE);
+        gtk_box_append(GTK_BOX(time_range_hbox), label);
         gtk_size_group_add_widget(label_group, label);
 
         combo_box = build_marker_combo_box(FALSE);
         WV_STRACE_CURWIN(combo_box);
         g_signal_connect(combo_box, "changed", G_CALLBACK(start_clicked), NULL);
         gtk_combo_box_set_active(GTK_COMBO_BOX(combo_box), GLOBALS->strace_ctx->mark_idx_start);
-        gtk_box_pack_start(GTK_BOX(time_range_hbox), combo_box, FALSE, FALSE, 0);
+        gtk_box_append(GTK_BOX(time_range_hbox), combo_box);
 
         combo_box = build_marker_combo_box(TRUE);
         WV_STRACE_CURWIN(combo_box);
         g_signal_connect(combo_box, "changed", G_CALLBACK(end_clicked), NULL);
         gtk_combo_box_set_active(GTK_COMBO_BOX(combo_box), GLOBALS->strace_ctx->mark_idx_end);
-        gtk_box_pack_start(GTK_BOX(time_range_hbox), combo_box, FALSE, FALSE, 0);
+        gtk_box_append(GTK_BOX(time_range_hbox), combo_box);
 
-        gtk_widget_show_all(time_range_hbox);
-
-        gtk_box_pack_start(GTK_BOX(vbox), time_range_hbox, FALSE, FALSE, 0);
+        gtk_box_append(GTK_BOX(vbox), time_range_hbox);
     } while (0);
 
     /* add mark count GUI element */
@@ -511,66 +514,57 @@ void tracesearchbox(const char *title, GCallback func, gpointer data)
     label = gtk_label_new("Beg/End Marks");
     gtk_label_set_xalign(GTK_LABEL(label), 0.0);
     gtk_size_group_add_widget(label_group, label);
-    gtk_box_pack_start(GTK_BOX(hbox), label, FALSE, FALSE, 0);
+    gtk_box_append(GTK_BOX(hbox), label);
 
     GLOBALS->strace_ctx->ptr_mark_count_label_strace_c_1 = gtk_label_new("");
     gtk_label_set_xalign(GTK_LABEL(GLOBALS->strace_ctx->ptr_mark_count_label_strace_c_1), 0.0);
-    gtk_box_pack_start(GTK_BOX(hbox),
-                       GLOBALS->strace_ctx->ptr_mark_count_label_strace_c_1,
-                       TRUE,
-                       TRUE,
-                       0);
+    gtk_widget_set_hexpand(GLOBALS->strace_ctx->ptr_mark_count_label_strace_c_1, TRUE);
+    gtk_box_append(GTK_BOX(hbox), GLOBALS->strace_ctx->ptr_mark_count_label_strace_c_1);
     update_mark_count_label();
 
-    gtk_widget_show_all(hbox);
-    gtk_box_pack_start(GTK_BOX(vbox), hbox, FALSE, FALSE, 0);
+    gtk_box_append(GTK_BOX(vbox), hbox);
 
     hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    gtk_box_pack_start(GTK_BOX(vbox), hbox, FALSE, FALSE, 0);
-    gtk_widget_show(hbox);
+    gtk_box_append(GTK_BOX(vbox), hbox);
 
     button1 = gtk_button_new_with_label("Fwd");
     gtk_widget_set_size_request(button1, 75, -1);
     gtkwave_signal_connect(button1, "clicked", G_CALLBACK(forwards_callback), NULL);
     WV_STRACE_CURWIN(button1);
-    gtk_widget_show(button1);
-    gtk_box_pack_start(GTK_BOX(hbox), button1, TRUE, TRUE, 0);
-    gtk_widget_set_can_default(button1, TRUE);
-    gtkwave_signal_connect_object(button1, "realize", (GCallback)gtk_widget_grab_default, button1);
+    gtk_widget_set_hexpand(button1, TRUE);
+    gtk_box_append(GTK_BOX(hbox), button1);
 
     button1a = gtk_button_new_with_label("Bkwd");
     gtk_widget_set_size_request(button1a, 75, -1);
     gtkwave_signal_connect(button1a, "clicked", G_CALLBACK(backwards_callback), NULL);
     WV_STRACE_CURWIN(button1a);
-    gtk_widget_show(button1a);
-    gtk_box_pack_start(GTK_BOX(hbox), button1a, TRUE, TRUE, 0);
-    gtk_widget_set_can_default(button1a, TRUE);
+    gtk_widget_set_hexpand(button1a, TRUE);
+    gtk_box_append(GTK_BOX(hbox), button1a);
 
     button1b = gtk_button_new_with_label("Mark");
     gtk_widget_set_size_request(button1b, 75, -1);
     gtkwave_signal_connect(button1b, "clicked", G_CALLBACK(mark_callback), NULL);
     WV_STRACE_CURWIN(button1b);
-    gtk_widget_show(button1b);
-    gtk_box_pack_start(GTK_BOX(hbox), button1b, TRUE, TRUE, 0);
-    gtk_widget_set_can_default(button1b, TRUE);
+    gtk_widget_set_hexpand(button1b, TRUE);
+    gtk_box_append(GTK_BOX(hbox), button1b);
 
     button1c = gtk_button_new_with_label("Clear");
     gtk_widget_set_size_request(button1c, 75, -1);
     gtkwave_signal_connect(button1c, "clicked", G_CALLBACK(clear_callback), NULL);
     WV_STRACE_CURWIN(button1c);
-    gtk_widget_show(button1c);
-    gtk_box_pack_start(GTK_BOX(hbox), button1c, TRUE, TRUE, 0);
-    gtk_widget_set_can_default(button1c, TRUE);
+    gtk_widget_set_hexpand(button1c, TRUE);
+    gtk_box_append(GTK_BOX(hbox), button1c);
 
     button2 = gtk_button_new_with_label("Exit");
     gtk_widget_set_size_request(button2, 75, -1);
     gtkwave_signal_connect(button2, "clicked", G_CALLBACK(destroy_callback), NULL);
     WV_STRACE_CURWIN(button2);
-    gtk_widget_show(button2);
-    gtk_box_pack_start(GTK_BOX(hbox), button2, TRUE, TRUE, 0);
-    gtk_widget_set_can_default(button2, TRUE);
+    gtk_widget_set_hexpand(button2, TRUE);
+    gtk_box_append(GTK_BOX(hbox), button2);
 
-    gtk_widget_show(GLOBALS->strace_ctx->window_strace_c_10);
+    gtk_window_set_default_widget(GTK_WINDOW(GLOBALS->strace_ctx->window_strace_c_10),
+                                  button1);
+    gtk_window_present(GTK_WINDOW(GLOBALS->strace_ctx->window_strace_c_10));
 }
 
 /*
@@ -1072,7 +1066,7 @@ GwTime strace_timetrace(GwTime basetime, int notfirst)
                     h_val = gw_bit_invert(h_val);
                 }
 
-                str[0] = gw_bit_to_char(s->his.h->v.h_val);
+                str[0] = gw_bit_to_char(h_val);
                 str[1] = 0x00;
 
                 switch (s->value) {

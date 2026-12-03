@@ -17,6 +17,7 @@
 #include "globals.h"
 #include <config.h>
 #include <gtk/gtk.h>
+#include <adwaita.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -24,8 +25,10 @@
 #include <windows.h>
 #else
 #ifdef GDK_WINDOWING_X11
-#include <gtk/gtkx.h>
-#include <gdk/gdkx.h>
+/* Window is used by the legacy Global::socket_xid field in globals.h.
+ * GTK4 itself no longer offers GtkPlug/GtkSocket (XEmbed), so the field is
+ * only accepted from the command line and immediately discarded. */
+#include <X11/Xlib.h>
 #endif
 #endif
 
@@ -41,11 +44,9 @@
 #include <sys/types.h>
 #endif
 
-#if !defined __MINGW32__
-#define WAVE_USE_XID
-#else
+/* GTK4 removed GtkPlug/GtkSocket and the XEmbed machinery they relied on.
+ * Keep the -X option parseable for wrapper scripts but never embed. */
 #undef WAVE_USE_XID
-#endif
 
 #ifdef HAVE_GETOPT_LONG
 #include <getopt.h>
@@ -80,14 +81,23 @@
 
 char *gtkwave_argv0_cached = NULL;
 
-static void switch_page(GtkNotebook *notebook, gpointer *page, guint page_num, gpointer user_data)
+/* GTK4 shell state.  Declared early so setup helpers (e.g. the -n file
+ * selection path) can terminate the application loop. */
+static GtkApplication *wave_application = NULL;
+static GtkWidget *wave_main_window = NULL;
+static GtkWidget *wave_toolbar_view = NULL;
+
+static void switch_page(GtkNotebook *notebook, GtkWidget *page, guint page_num, gpointer user_data)
 {
     (void)notebook;
     (void)page;
     (void)user_data;
 
-    char timestr[32];
     struct Global *g_old = GLOBALS;
+
+    if (!GLOBALS->contexts || page_num >= GLOBALS->num_notebook_pages) {
+        return;
+    }
 
     set_GLOBALS((*GLOBALS->contexts)[page_num]);
 
@@ -192,6 +202,18 @@ static void close_all_fst_files(void) /* so mingw does delete of reader tempfile
 }
 #endif
 
+static void wave_window_set_title_text(GtkWindow *window, const gchar *title)
+{
+    gtk_window_set_title(window, title);
+
+    /* AdwHeaderBar does not mirror GtkWindow::title on its own: keep the
+     * AdwWindowTitle we install when the shell is built in sync. */
+    GtkWidget *title_widget = g_object_get_data(G_OBJECT(window), "wave-window-title");
+    if (title_widget && ADW_IS_WINDOW_TITLE(title_widget)) {
+        adw_window_title_set_title(ADW_WINDOW_TITLE(title_widget), title);
+    }
+}
+
 void wave_gtk_window_set_title(GtkWindow *window, const gchar *title, int typ, int pct)
 {
     if (window && title) {
@@ -202,19 +224,19 @@ void wave_gtk_window_set_title(GtkWindow *window, const gchar *title, int typ, i
 
                 strcpy(t, pfx);
                 strcat(t, title);
-                gtk_window_set_title(window, t);
+                wave_window_set_title_text(window, t);
             } break;
 
             case WAVE_SET_TITLE_LOADING: {
                 char *t = g_alloca(64 + strlen(title) + 1); /* make extra long */
 
                 sprintf(t, "[Loading %d%%] %s", pct, title);
-                gtk_window_set_title(window, t);
+                wave_window_set_title_text(window, t);
             } break;
 
             case WAVE_SET_TITLE_NONE:
             default:
-                gtk_window_set_title(window, title);
+                wave_window_set_title_text(window, title);
                 break;
         }
     }
@@ -238,11 +260,7 @@ static void print_help(char *nam)
 #define STEMS_GETOPT "  -t, --stems=FILE           specify stems file for source code annotation\n"
 #define DUAL_GETOPT "  -D, --dualid=WHICH         specify multisession identifier\n"
 
-#ifdef WAVE_USE_XID
-#define XID_GETOPT "  -X, --xid=XID              specify XID of window for GtkPlug to connect to\n"
-#else
-#define XID_GETOPT
-#endif
+#define XID_GETOPT "  -X, --xid=XID              accepted for compatibility (ignored: GTK4)\n"
 
 #if !defined __MINGW32__
 #define OUTPUT_GETOPT "  -O, --output=FILE          specify filename for stdout/stderr redirect\n"
@@ -276,9 +294,8 @@ static void print_help(char *nam)
         "  -e, --end=TIME             specify end time for for FST "
         "skip\n" STEMS_GETOPT WAVE_GETOPT_CPUS
         "  -N, --nowm                 disable window manager for most windows\n"
-        "  -M, --nomenus              do not render menubar (for making applets)\n"
-        "  -S, --script=FILE          specify Tcl command script file for "
-        "execution\n" XID_GETOPT RPC_GETOPT CHDIR_GETOPT RPC_GETOPT3
+        "  -M, --nomenus              do not render menubar (for making applets)\n" XID_GETOPT
+        RPC_GETOPT CHDIR_GETOPT RPC_GETOPT3
         "  -4, --rcvar                specify single rc variable values individually\n"
         "  -5, --sstexclude           specify sst exclusion filter filename\n"
         "  -6, --dark                 set gtk-application-prefer-dark-theme = TRUE\n"
@@ -317,7 +334,9 @@ static void wave_get_filename_cleanup(GtkWidget *widget, gpointer data)
     (void)widget;
     (void)data;
 
-    gtk_main_quit(); /* do nothing but exit gtk loop */
+    /* file.c's GTK4 file dialog runs its own bootstrap GMainLoop for the -n
+     * case and quits it after invoking this callback, so there is no nested
+     * gtk_main() to terminate here. */
 }
 
 static char *wave_get_filename(char *dfile)
@@ -372,145 +391,169 @@ void addPidToExecutableName(int argc, char *argv[], char *argv_mod[])
     argv_mod[0] = buffer;
 }
 
-static void window_setup_dnd(GtkWidget *window)
+static gboolean window_drop_files(GtkDropTarget *target,
+                                  const GValue *value,
+                                  double x,
+                                  double y,
+                                  gpointer user_data)
 {
-    GtkTargetEntry targets[1];
-
-    gchar *uri_list = g_strdup("text/uri-list");
-
-    targets[0].target = uri_list;
-    targets[0].flags = 0;
-    targets[0].info = 0;
-
-    gtk_drag_dest_set(window,
-                      GTK_DEST_DEFAULT_ALL,
-                      targets,
-                      G_N_ELEMENTS(targets),
-                      GDK_ACTION_COPY);
-
-    g_free(uri_list);
-}
-
-static void window_drag_data_received(GtkWidget *widget,
-                                      GdkDragContext *context,
-                                      gint x,
-                                      gint y,
-                                      GtkSelectionData *selection_data,
-                                      guint info,
-                                      guint time_)
-{
-    (void)widget;
-    (void)context;
+    (void)target;
     (void)x;
     (void)y;
-    (void)info;
-    (void)time_;
+    (void)user_data;
 
-    if (gtk_selection_data_get_length(selection_data) > 0) {
-        const gchar *uris = (const gchar *)gtk_selection_data_get_data(selection_data);
+    if (!G_VALUE_HOLDS(value, GDK_TYPE_FILE_LIST)) {
+        return FALSE;
+    }
 
-        gchar *uris_copy = g_strndup(uris, gtk_selection_data_get_length(selection_data));
+    GSList *files = gdk_file_list_get_files(g_value_get_boxed(value));
+    GString *uris = g_string_new(NULL);
 
-        if (process_url_list(uris_copy) != 0) {
-            redraw_signals_and_waves();
+    for (GSList *l = files; l; l = l->next) {
+        gchar *uri = g_file_get_uri(G_FILE(l->data));
+
+        if (uri) {
+            if (uris->len) {
+                g_string_append_c(uris, '\n');
+            }
+            g_string_append(uris, uri);
+            g_free(uri);
         }
-
-        g_free(uris_copy);
     }
-}
 
-static gboolean window_key_press_event(GtkWidget *widget, GdkEventKey *event)
-{
-    GtkWindow *window = GTK_WINDOW(widget);
-    gboolean handled = FALSE;
+    /* gdk_file_list_get_files() transfers the container only; the GFile
+     * elements stay owned by the boxed GdkFileList in the GValue. */
+    g_slist_free(files);
 
-    if (!handled)
-        handled = gtk_window_propagate_key_event(window, event);
-
-    if (!handled)
-        handled = gtk_window_activate_key(window, event);
-
-    if (!handled) {
-        GtkWidgetClass *widget_class = GTK_WIDGET_CLASS(g_type_class_peek(GTK_TYPE_WIDGET));
-        handled = widget_class->key_press_event(widget, event);
+    if (uris->len && (process_url_list(uris->str) != 0)) {
+        redraw_signals_and_waves();
     }
+
+    g_string_free(uris, TRUE);
 
     return TRUE;
 }
 
+static void window_setup_dnd(GtkWidget *window)
+{
+    /* GTK4 replaces gtk_drag_dest_set()/GtkSelectionData with an event
+     * controller.  File managers expose dropped files as a GdkFileList. */
+    GtkDropTarget *target = gtk_drop_target_new(GDK_TYPE_FILE_LIST, GDK_ACTION_COPY);
+
+    g_signal_connect(target, "drop", G_CALLBACK(window_drop_files), NULL);
+    gtk_widget_add_controller(window, GTK_EVENT_CONTROLLER(target));
+}
+
 static GtkWidget *toolbar_append_button(GtkWidget *toolbar,
-                                        const gchar *stock_id,
+                                        const gchar *icon_name,
                                         const char *tooltip_text,
                                         GCallback callback,
                                         gpointer user_data)
 {
-    GtkWidget *icon_widget = gtk_image_new_from_icon_name(stock_id, GTK_ICON_SIZE_BUTTON);
-    GtkToolItem *button = gtk_tool_button_new(icon_widget, NULL);
-    gtk_tool_item_set_tooltip_text(button, tooltip_text);
+    /* GTK4 removed GtkToolbar/GtkToolItem.  A flat GtkBox of icon buttons
+     * keeps the same density and reachability while using native widgets. */
+    GtkWidget *button = gtk_button_new_from_icon_name(icon_name);
 
+    gtk_widget_set_tooltip_text(button, tooltip_text);
+    gtk_widget_add_css_class(button, "flat");
+    gtk_accessible_update_property(GTK_ACCESSIBLE(button),
+                                   GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   tooltip_text,
+                                   -1);
     g_signal_connect(button, "clicked", G_CALLBACK(callback), user_data);
+    gtk_box_append(GTK_BOX(toolbar), button);
 
-    gtk_toolbar_insert(GTK_TOOLBAR(toolbar), button, -1);
-
-    return GTK_WIDGET(button);
+    return button;
 }
 
-static GtkToolItem *toolbar_append_separator(GtkWidget *toolbar)
+static GtkWidget *toolbar_append_separator(GtkWidget *toolbar)
 {
-    GtkToolItem *separator = gtk_separator_tool_item_new();
-    gtk_separator_tool_item_set_draw(GTK_SEPARATOR_TOOL_ITEM(separator), TRUE);
+    GtkWidget *separator = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
 
-    gtk_toolbar_insert(GTK_TOOLBAR(toolbar), separator, -1);
+    gtk_widget_set_margin_top(separator, 6);
+    gtk_widget_set_margin_bottom(separator, 6);
+    gtk_widget_set_margin_start(separator, 2);
+    gtk_widget_set_margin_end(separator, 2);
+    gtk_box_append(GTK_BOX(toolbar), separator);
 
     return separator;
 }
 
-static GtkToolItem *toolbar_append_widget(GtkWidget *toolbar, GtkWidget *widget)
+static GtkWidget *toolbar_append_widget(GtkWidget *toolbar, GtkWidget *widget)
 {
-    GtkToolItem *item = gtk_tool_item_new();
-    gtk_container_add(GTK_CONTAINER(item), widget);
+    gtk_box_append(GTK_BOX(toolbar), widget);
 
-    gtk_toolbar_insert(GTK_TOOLBAR(toolbar), item, -1);
-
-    return item;
+    return widget;
 }
 
 static GtkWidget *build_toolbar(void)
 {
-    GtkWidget *toolbar = gtk_toolbar_new();
-    gtk_toolbar_set_style(GTK_TOOLBAR(toolbar), GTK_TOOLBAR_ICONS);
-    gtk_toolbar_set_show_arrow(GTK_TOOLBAR(toolbar), FALSE);
+    GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
 
-    toolbar_append_button(toolbar, "edit-cut", "Cut Traces", G_CALLBACK(menu_cut_traces), NULL);
-    toolbar_append_button(toolbar, "edit-copy", "Copy Traces", G_CALLBACK(menu_copy_traces), NULL);
+    gtk_widget_add_css_class(toolbar, "toolbar");
+    gtk_widget_set_margin_start(toolbar, 4);
+    gtk_widget_set_margin_end(toolbar, 4);
+    gtk_widget_set_margin_top(toolbar, 2);
+    gtk_widget_set_margin_bottom(toolbar, 2);
+
     toolbar_append_button(toolbar,
-                          "edit-paste",
+                          "edit-cut-symbolic",
+                          "Cut Traces",
+                          G_CALLBACK(menu_cut_traces),
+                          NULL);
+    toolbar_append_button(toolbar,
+                          "edit-copy-symbolic",
+                          "Copy Traces",
+                          G_CALLBACK(menu_copy_traces),
+                          NULL);
+    toolbar_append_button(toolbar,
+                          "edit-paste-symbolic",
                           "Paste Traces",
                           G_CALLBACK(menu_paste_traces),
                           NULL);
 
     toolbar_append_separator(toolbar);
 
-    toolbar_append_button(toolbar, "zoom-fit-best", "Zoom Fit", G_CALLBACK(service_zoom_fit), NULL);
-    toolbar_append_button(toolbar, "zoom-in", "Zoom In", G_CALLBACK(service_zoom_in), NULL);
-    toolbar_append_button(toolbar, "zoom-out", "Zoom Out", G_CALLBACK(service_zoom_out), NULL);
-    toolbar_append_button(toolbar, "edit-undo", "Zoom Undo", G_CALLBACK(service_zoom_undo), NULL);
     toolbar_append_button(toolbar,
-                          "go-first",
+                          "zoom-fit-best-symbolic",
+                          "Zoom Fit",
+                          G_CALLBACK(service_zoom_fit),
+                          NULL);
+    toolbar_append_button(toolbar,
+                          "zoom-in-symbolic",
+                          "Zoom In",
+                          G_CALLBACK(service_zoom_in),
+                          NULL);
+    toolbar_append_button(toolbar,
+                          "zoom-out-symbolic",
+                          "Zoom Out",
+                          G_CALLBACK(service_zoom_out),
+                          NULL);
+    toolbar_append_button(toolbar,
+                          "edit-undo-symbolic",
+                          "Zoom Undo",
+                          G_CALLBACK(service_zoom_undo),
+                          NULL);
+    toolbar_append_button(toolbar,
+                          "go-first-symbolic",
                           "Zoom to Start",
                           G_CALLBACK(service_zoom_left),
                           NULL);
-    toolbar_append_button(toolbar, "go-last", "Zoom to End", G_CALLBACK(service_zoom_right), NULL);
+    toolbar_append_button(toolbar,
+                          "go-last-symbolic",
+                          "Zoom to End",
+                          G_CALLBACK(service_zoom_right),
+                          NULL);
 
     toolbar_append_separator(toolbar);
 
     toolbar_append_button(toolbar,
-                          "go-previous",
+                          "go-previous-symbolic",
                           "Find Previous Edge",
                           G_CALLBACK(service_left_edge),
                           NULL);
     toolbar_append_button(toolbar,
-                          "go-next",
+                          "go-next-symbolic",
                           "Find Next Edge",
                           G_CALLBACK(service_right_edge),
                           NULL);
@@ -518,7 +561,7 @@ static GtkWidget *build_toolbar(void)
     toolbar_append_separator(toolbar);
 
     toolbar_append_button(toolbar,
-                          "open-menu-symbolic",
+                          "preferences-system-time-symbolic",
                           "Time Settings",
                           G_CALLBACK(show_time_dialog),
                           NULL);
@@ -527,7 +570,7 @@ static GtkWidget *build_toolbar(void)
         toolbar_append_separator(toolbar);
 
         toolbar_append_button(toolbar,
-                              "view-refresh",
+                              "view-refresh-symbolic",
                               "Reload",
                               G_CALLBACK(menu_reload_waveform_marshal),
                               NULL);
@@ -536,11 +579,13 @@ static GtkWidget *build_toolbar(void)
     GLOBALS->time_box = gw_time_display_new();
     gw_time_display_set_project(GW_TIME_DISPLAY(GLOBALS->time_box), GLOBALS->project);
     gtk_widget_set_halign(GLOBALS->time_box, GTK_ALIGN_END);
+    gtk_widget_set_valign(GLOBALS->time_box, GTK_ALIGN_CENTER);
+    gtk_widget_set_hexpand(GLOBALS->time_box, TRUE);
+    gtk_widget_set_margin_end(GLOBALS->time_box, 6);
 
-    GtkToolItem *time_item = toolbar_append_widget(toolbar, GLOBALS->time_box);
-    gtk_tool_item_set_expand(time_item, TRUE);
+    toolbar_append_widget(toolbar, GLOBALS->time_box);
 
-    gtk_widget_show_all(toolbar);
+    gtk_widget_set_visible(toolbar, GLOBALS->show_toolbar ? TRUE : FALSE);
 
     return toolbar;
 }
@@ -550,29 +595,37 @@ static void add_custom_css(void)
     GtkCssProvider *css_provider = gtk_css_provider_new();
     gtk_css_provider_load_from_resource(css_provider, "/io/github/gtkwave/GTKWave/gtkwave.css");
 
-    gtk_style_context_add_provider_for_screen(gdk_screen_get_default(),
-                                              GTK_STYLE_PROVIDER(css_provider),
-                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    gtk_style_context_add_provider_for_display(gdk_display_get_default(),
+                                               GTK_STYLE_PROVIDER(css_provider),
+                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 #ifdef EXPERIMENTAL_PLUGIN_SUPPORT
 #include <libpeas.h>
 
-static void on_activate(GtkMenuItem *menu_item, gpointer user_data)
+static void on_activate(GtkButton *button, gpointer user_data)
 {
+    (void)button;
+
     GwPlugin *plugin = user_data;
     gw_plugin_activate(plugin, GLOBALS->project);
     g_printerr("activate\n");
 }
 
-static void add_plugins_to_menu(GtkWidget *widget)
+static void add_plugins_to_menu(GtkWidget *container)
 {
     GwPluginManager *manager = gw_plugin_manager_new();
 
-    GtkWidget *plugins = gtk_menu_item_new_with_label("Plugins");
-    gtk_menu_shell_append(GTK_MENU_SHELL(widget), plugins);
+    GtkWidget *menu_button = gtk_menu_button_new();
+    GtkWidget *popover = gtk_popover_new();
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 
-    GtkWidget *plugins_menu = gtk_menu_new();
-    gtk_menu_item_set_submenu(GTK_MENU_ITEM(plugins), plugins_menu);
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(menu_button), "Plugins");
+    gtk_widget_set_margin_start(box, 6);
+    gtk_widget_set_margin_end(box, 6);
+    gtk_widget_set_margin_top(box, 6);
+    gtk_widget_set_margin_bottom(box, 6);
+    gtk_popover_set_child(GTK_POPOVER(popover), box);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu_button), popover);
 
     PeasEngine *engine = peas_engine_get_default();
 
@@ -585,16 +638,17 @@ static void add_plugins_to_menu(GtkWidget *widget)
 
         GwPlugin *plugin = gw_plugin_manager_build(manager, i);
 
-        GtkWidget *menu_item = gtk_menu_item_new_with_label(name);
-        gtk_menu_shell_append(GTK_MENU_SHELL(plugins_menu), menu_item);
-        g_signal_connect(menu_item, "activate", G_CALLBACK(on_activate), plugin);
+        GtkWidget *menu_item = gtk_button_new_with_label(name);
+        gtk_widget_add_css_class(menu_item, "flat");
+        gtk_box_append(GTK_BOX(box), menu_item);
+        g_signal_connect(menu_item, "clicked", G_CALLBACK(on_activate), plugin);
 
         g_free(name);
 
         g_object_unref(info);
     }
 
-    gtk_widget_show_all(plugins);
+    gtk_box_append(GTK_BOX(container), menu_button);
 }
 #endif
 
@@ -653,6 +707,77 @@ static void dbus_init(void)
                    NULL);
 }
 
+/*
+ * GTK4 shell state.  GTKWave historically ran a bare gtk_main() loop; the
+ * libadwaita shell now owns a real AdwApplication whose lifetime spans the
+ * same window/context machinery.  G_APPLICATION_NON_UNIQUE preserves the
+ * long-standing behaviour that every invocation is an independent process
+ * (twinwave, "Open New Window", multiple dumps from one shell).
+ * The storage itself is declared near the top of the file.
+ */
+
+static void wave_app_activate(GtkApplication *app, gpointer user_data)
+{
+    (void)app;
+    (void)user_data;
+
+    if (wave_main_window) {
+        gtk_window_present(GTK_WINDOW(wave_main_window));
+    }
+}
+
+static gboolean main_window_close_request(GtkWindow *window, gpointer user_data)
+{
+    /* menu.c historically handled "delete_event"; the GTK4 equivalent is
+     * close-request.  Returning TRUE keeps the window alive while the user
+     * decides in the quit confirmation dialog. */
+    return file_quit_cmd_callback(GTK_WIDGET(window), user_data);
+}
+
+/* menu.c keeps this action handler, but it is not declared in menu.h. */
+extern void menu_new_viewer_tab(gpointer null_data, guint callback_action, GtkWidget *widget);
+
+static void on_open_waveform_clicked(GtkButton *button, gpointer user_data)
+{
+    (void)button;
+    (void)user_data;
+
+    menu_new_viewer_tab(NULL, 0, NULL);
+}
+
+static void on_reload_clicked(GtkButton *button, gpointer user_data)
+{
+    (void)button;
+    (void)user_data;
+
+    menu_reload_waveform_marshal(NULL, NULL);
+}
+
+static GtkWidget *create_empty_state_page(void)
+{
+    GtkWidget *status = adw_status_page_new();
+    GtkWidget *button = gtk_button_new_with_label("Open Waveform…");
+
+    adw_status_page_set_icon_name(ADW_STATUS_PAGE(status), "document-open-symbolic");
+    adw_status_page_set_title(ADW_STATUS_PAGE(status), "No waveform loaded");
+    adw_status_page_set_description(ADW_STATUS_PAGE(status),
+                                    "Open a dump file, or drag one onto this window to get "
+                                    "started.");
+
+    gtk_widget_add_css_class(button, "pill");
+    gtk_widget_add_css_class(button, "suggested-action");
+    gtk_widget_set_halign(button, GTK_ALIGN_CENTER);
+    gtk_widget_set_size_request(button, 220, -1);
+    g_signal_connect(button, "clicked", G_CALLBACK(on_open_waveform_clicked), NULL);
+    adw_status_page_set_child(ADW_STATUS_PAGE(status), button);
+
+    /* Opaque so the (empty) signal/wave widgets behind the overlay do not
+     * bleed through the status page. */
+    gtk_widget_add_css_class(status, "background");
+
+    return status;
+}
+
 int main(int argc, char *argv[])
 {
     return (main_2(0, argc, argv));
@@ -682,8 +807,8 @@ int main_2(int opt_vcd, int argc, char *argv[])
     int wcp_enable = 0;
     int wcp_allow_remote = 0;
 
-    GtkWidget *main_vbox = NULL, *top_table = NULL, *whole_table = NULL;
-    GtkWidget *menubar;
+    GtkWidget *whole_table = NULL;
+    GtkWidget *menubar = NULL;
     GtkWidget *panedwindow;
     struct Global *old_g = NULL;
 
@@ -825,7 +950,7 @@ int main_2(int opt_vcd, int argc, char *argv[])
 #ifdef __MINGW32__
         gtk_disable_setlocale();
 #endif
-        if (!gtk_init_check(&argc, &argv)) {
+        if (!gtk_init_check()) {
 #if defined(__APPLE__)
 #ifndef MAC_INTEGRATION
             if (!getenv("DISPLAY")) {
@@ -834,7 +959,7 @@ int main_2(int opt_vcd, int argc, char *argv[])
                 fprintf(stderr, "gtkwave in an xterm or x11 window, etc?\n\n");
                 fprintf(stderr, "Attempting to initialize using DISPLAY=:0.0 value...\n\n");
                 setenv("DISPLAY", ":0.0", 0);
-                if (gtk_init_check(&argc, &argv)) {
+                if (gtk_init_check()) {
                     goto do_primary_inits;
                 }
             }
@@ -842,6 +967,21 @@ int main_2(int opt_vcd, int argc, char *argv[])
 #endif
             fprintf(stderr, "Could not initialize GTK!  Is DISPLAY env var/xhost set?\n\n");
             print_help(argv[0]);
+        }
+
+        /* Real AdwApplication lifecycle.  GTK4 removed gtk_main(); the
+         * application owns startup/activate/shutdown and the main loop. */
+        wave_application =
+            GTK_APPLICATION(adw_application_new("io.github.gtkwave.GTKWave",
+                                                G_APPLICATION_NON_UNIQUE));
+        g_signal_connect(wave_application, "activate", G_CALLBACK(wave_app_activate), NULL);
+
+        GError *app_error = NULL;
+        if (!g_application_register(G_APPLICATION(wave_application), NULL, &app_error)) {
+            fprintf(stderr,
+                    "GTKWAVE | Could not register application: %s\n",
+                    app_error ? app_error->message : "unknown error");
+            g_clear_error(&app_error);
         }
     }
 
@@ -982,11 +1122,14 @@ do_primary_inits:
                     print_help(argv[0]);
                     break;
 
-#ifdef WAVE_USE_XID
                 case 'X':
-                    sscanf(optarg, "%lx", &GLOBALS->socket_xid);
+                    /* XEmbed has no GTK4 equivalent.  Accept the option so
+                     * existing wrapper scripts do not fail, then ignore it. */
+                    fprintf(stderr,
+                            "GTKWAVE | -X/--xid is ignored: XEmbed embedding is not "
+                            "supported by the GTK4 build.\n");
+                    GLOBALS->socket_xid = 0;
                     break;
-#endif
 
                 case '1':
                     sscanf(optarg, "%d", &wave_rpc_id);
@@ -1642,120 +1785,104 @@ savefile_bail:
     add_custom_css();
 
     if (!mainwindow_already_built) {
-#ifdef WAVE_USE_XID
-        if (!GLOBALS->socket_xid)
-#endif
-        {
-            if (GLOBALS->use_dark) {
-                g_object_set(gtk_settings_get_default(),
-                             "gtk-application-prefer-dark-theme",
-                             TRUE,
-                             NULL);
-            }
-
-            GLOBALS->mainwindow = gtk_window_new(
-                GLOBALS->disable_window_manager ? GTK_WINDOW_POPUP : GTK_WINDOW_TOPLEVEL);
-            wave_gtk_window_set_title(GTK_WINDOW(GLOBALS->mainwindow),
-                                      GLOBALS->winname,
-                                      GLOBALS->dumpfile_is_modified ? WAVE_SET_TITLE_MODIFIED
-                                                                    : WAVE_SET_TITLE_NONE,
-                                      0);
-
-            if ((GLOBALS->initial_window_width > 0) && (GLOBALS->initial_window_height > 0)) {
-                gtk_window_set_default_size(GTK_WINDOW(GLOBALS->mainwindow),
-                                            GLOBALS->initial_window_width,
-                                            GLOBALS->initial_window_height);
-            } else {
-                gtk_window_set_default_size(GTK_WINDOW(GLOBALS->mainwindow),
-                                            GLOBALS->initial_window_x,
-                                            GLOBALS->initial_window_y);
-            }
-
-            g_signal_connect(GLOBALS->mainwindow,
-                             "delete_event",
-                             /* formerly was "destroy" */ G_CALLBACK(file_quit_cmd_callback),
-                             NULL);
-
-            window_setup_dnd(GLOBALS->mainwindow);
-            g_signal_connect(GLOBALS->mainwindow,
-                             "drag-data-received",
-                             G_CALLBACK(window_drag_data_received),
-                             NULL);
-
-            g_signal_connect(GLOBALS->mainwindow,
-                             "key-press-event",
-                             G_CALLBACK(window_key_press_event),
-                             NULL);
-
-            gtk_widget_show(GLOBALS->mainwindow);
+        if (GLOBALS->use_dark) {
+            adw_style_manager_set_color_scheme(adw_style_manager_get_default(),
+                                               ADW_COLOR_SCHEME_FORCE_DARK);
         }
-#ifdef WAVE_USE_XID
-        else {
-#ifdef GDK_WINDOWING_X11
-            GLOBALS->mainwindow = gtk_plug_new(GLOBALS->socket_xid);
-            gtk_widget_show(GLOBALS->mainwindow);
 
-            g_signal_connect(GLOBALS->mainwindow,
-                             "destroy",
-                             /* formerly was "destroy" */ G_CALLBACK(plug_destroy),
-                             NULL);
-#else
-            fprintf(stderr, "GTKWAVE | GtkPlug widget is unavailable\n");
-            exit(1);
-#endif
+        if (GLOBALS->disable_window_manager) {
+            fprintf(stderr,
+                    "GTKWAVE | -N/--nowm has no GTK4 equivalent; using a normal "
+                    "decorated window.\n");
         }
-#endif
+
+        wave_main_window = adw_application_window_new(wave_application);
+        GLOBALS->mainwindow = wave_main_window;
+
+        wave_gtk_window_set_title(GTK_WINDOW(GLOBALS->mainwindow),
+                                  GLOBALS->winname,
+                                  GLOBALS->dumpfile_is_modified ? WAVE_SET_TITLE_MODIFIED
+                                                                : WAVE_SET_TITLE_NONE,
+                                  0);
+
+        if ((GLOBALS->initial_window_width > 0) && (GLOBALS->initial_window_height > 0)) {
+            gtk_window_set_default_size(GTK_WINDOW(GLOBALS->mainwindow),
+                                        GLOBALS->initial_window_width,
+                                        GLOBALS->initial_window_height);
+        } else {
+            gtk_window_set_default_size(GTK_WINDOW(GLOBALS->mainwindow),
+                                        GLOBALS->initial_window_x,
+                                        GLOBALS->initial_window_y);
+        }
+
+        wave_toolbar_view = adw_toolbar_view_new();
+        adw_application_window_set_content(ADW_APPLICATION_WINDOW(wave_main_window),
+                                           wave_toolbar_view);
+
+        g_signal_connect(wave_main_window,
+                         "close-request",
+                         G_CALLBACK(main_window_close_request),
+                         NULL);
+
+        window_setup_dnd(wave_main_window);
     }
 
     if (!mainwindow_already_built) {
-        main_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-        gtk_container_add(GTK_CONTAINER(GLOBALS->mainwindow), main_vbox);
-        gtk_widget_show(main_vbox);
+        /* Native libadwaita shell: an AdwHeaderBar carries the title and the
+         * primary file/reload actions; the existing GTK4 menu widget sits
+         * directly below it, and the legacy icon strip stays in the content
+         * area so it keeps its established density and ordering. */
+        GtkWidget *top_bar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        GtkWidget *header = adw_header_bar_new();
+        GtkWidget *title_widget = adw_window_title_new(GLOBALS->winname, NULL);
+        GtkWidget *open_button = gtk_button_new_from_icon_name("document-open-symbolic");
+
+        adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), title_widget);
+        g_object_set_data(G_OBJECT(wave_main_window), "wave-window-title", title_widget);
+
+        gtk_widget_add_css_class(open_button, "flat");
+        gtk_widget_set_tooltip_text(open_button, "Open Waveform");
+        gtk_accessible_update_property(GTK_ACCESSIBLE(open_button),
+                                       GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                       "Open Waveform",
+                                       -1);
+        g_signal_connect(open_button, "clicked", G_CALLBACK(on_open_waveform_clicked), NULL);
+        adw_header_bar_pack_start(ADW_HEADER_BAR(header), open_button);
+
+        if ((GLOBALS->loaded_file_type != MISSING_FILE) &&
+            (GLOBALS->loaded_file_type != DUMPLESS_FILE) && (!GLOBALS->disable_menus)) {
+            GtkWidget *reload_button = gtk_button_new_from_icon_name("view-refresh-symbolic");
+
+            gtk_widget_add_css_class(reload_button, "flat");
+            gtk_widget_set_tooltip_text(reload_button, "Reload Waveform");
+            gtk_accessible_update_property(GTK_ACCESSIBLE(reload_button),
+                                           GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                           "Reload Waveform",
+                                           -1);
+            g_signal_connect(reload_button, "clicked", G_CALLBACK(on_reload_clicked), NULL);
+            adw_header_bar_pack_end(ADW_HEADER_BAR(header), reload_button);
+        }
+
+        gtk_box_append(GTK_BOX(top_bar), header);
 
         if (!GLOBALS->disable_menus) {
-#ifdef WAVE_USE_XID
-            if (GLOBALS->socket_xid)
-                kill_main_menu_accelerators();
-#endif
-
             menubar = alt_menu_top(GLOBALS->mainwindow);
-            gtk_widget_show(menubar);
+            if (menubar) {
+                gtk_widget_set_hexpand(menubar, TRUE);
+                gtk_box_append(GTK_BOX(top_bar), menubar);
+            }
 
 #ifdef EXPERIMENTAL_PLUGIN_SUPPORT
-            add_plugins_to_menu(menubar);
-#endif
-
-            {
-                gtk_box_pack_start(GTK_BOX(main_vbox), menubar, FALSE, TRUE, 0);
-            }
-
-#ifdef MAC_INTEGRATION
-            {
-                GtkosxApplication *theApp = g_object_new(GTKOSX_TYPE_APPLICATION, NULL);
-                gtk_widget_hide(menubar);
-                gtkosx_application_set_menu_bar(theApp, GTK_MENU_SHELL(menubar));
-                gtkosx_application_set_use_quartz_accelerators(theApp, TRUE);
-                gtkosx_application_ready(theApp);
-                if (GLOBALS->loaded_file_type == MISSING_FILE) {
-                    gtkosx_application_attention_request(theApp, INFO_REQUEST);
-                }
-
-                g_signal_connect(theApp,
-                                 "NSApplicationOpenFile",
-                                 G_CALLBACK(deal_with_finder_open),
-                                 NULL);
-                g_signal_connect(theApp,
-                                 "NSApplicationBlockTermination",
-                                 G_CALLBACK(deal_with_termination),
-                                 NULL);
-            }
+            add_plugins_to_menu(top_bar);
 #endif
         }
 
-        whole_table = gtk_grid_new();
+        adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(wave_toolbar_view), top_bar);
+
+        whole_table = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 
         GtkWidget *tb = build_toolbar();
-        top_table = tb;
+        gtk_box_append(GTK_BOX(whole_table), tb);
 
         GLOBALS->missing_file_toolbar = tb;
         if (GLOBALS->loaded_file_type == MISSING_FILE) {
@@ -1769,7 +1896,6 @@ savefile_bail:
 
     /* must be created after the signalwindow because it uses the signal_list vadjustment */
     GLOBALS->wavewindow = create_wavewindow();
-    gtk_widget_show(GLOBALS->wavewindow);
 
     redraw_signals_and_waves();
 
@@ -1794,8 +1920,6 @@ savefile_bail:
         }
     }
 
-    gtk_widget_show(GLOBALS->signalwindow);
-
     if (GLOBALS->loaded_file_type != MISSING_FILE) {
         GLOBALS->toppanedwindow = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
         GLOBALS->sstpane = treeboxframe("SST");
@@ -1803,42 +1927,50 @@ savefile_bail:
         GLOBALS->expanderwindow = gtk_expander_new_with_mnemonic("_SST");
         gtk_expander_set_expanded(GTK_EXPANDER(GLOBALS->expanderwindow),
                                   (GLOBALS->sst_expanded == TRUE));
-        if (GLOBALS->toppanedwindow_size_cache) {
-            gtk_paned_set_position(GTK_PANED(GLOBALS->toppanedwindow),
-                                   GLOBALS->toppanedwindow_size_cache);
-            GLOBALS->toppanedwindow_size_cache = 0;
-        }
-        gtk_container_add(GTK_CONTAINER(GLOBALS->expanderwindow), GLOBALS->sstpane);
-        gtk_widget_show(GLOBALS->expanderwindow);
+        gtk_expander_set_child(GTK_EXPANDER(GLOBALS->expanderwindow), GLOBALS->sstpane);
     }
 
     GLOBALS->panedwindow = panedwindow = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+
+    /* GTK4 removed the child-packing properties: express the old
+     * pack1(resize=0,shrink=0)/pack2(resize=1,shrink=0) semantics directly. */
+#ifdef HAVE_PANED_PACK
+    if (GLOBALS->paned_pack_semantics) {
+        gtk_paned_set_start_child(GTK_PANED(panedwindow), GLOBALS->signalwindow);
+        gtk_paned_set_resize_start_child(GTK_PANED(panedwindow), FALSE);
+        gtk_paned_set_shrink_start_child(GTK_PANED(panedwindow), FALSE);
+        gtk_paned_set_end_child(GTK_PANED(panedwindow), GLOBALS->wavewindow);
+        gtk_paned_set_resize_end_child(GTK_PANED(panedwindow), TRUE);
+        gtk_paned_set_shrink_end_child(GTK_PANED(panedwindow), FALSE);
+    } else
+#endif
+    {
+        gtk_paned_set_start_child(GTK_PANED(panedwindow), GLOBALS->signalwindow);
+        gtk_paned_set_end_child(GTK_PANED(panedwindow), GLOBALS->wavewindow);
+    }
+
     if (GLOBALS->panedwindow_size_cache) {
         gtk_paned_set_position(GTK_PANED(GLOBALS->panedwindow), GLOBALS->panedwindow_size_cache);
         GLOBALS->panedwindow_size_cache = 0;
     }
-
-#ifdef HAVE_PANED_PACK
-    if (GLOBALS->paned_pack_semantics) {
-        gtk_paned_pack1(GTK_PANED(panedwindow), GLOBALS->signalwindow, 0, 0);
-        gtk_paned_pack2(GTK_PANED(panedwindow), GLOBALS->wavewindow, ~0, 0);
-    } else
-#endif
-    {
-        gtk_paned_add1(GTK_PANED(panedwindow), GLOBALS->signalwindow);
-        gtk_paned_add2(GTK_PANED(panedwindow), GLOBALS->wavewindow);
-    }
-
-    gtk_widget_show(panedwindow);
 
     if (GLOBALS->dnd_sigview) {
         dnd_setup(GLOBALS->dnd_sigview, FALSE);
     }
 
     if (GLOBALS->loaded_file_type != MISSING_FILE) {
-        gtk_paned_pack1(GTK_PANED(GLOBALS->toppanedwindow), GLOBALS->expanderwindow, 0, 0);
-        gtk_paned_pack2(GTK_PANED(GLOBALS->toppanedwindow), panedwindow, ~0, 0);
-        gtk_widget_show(GLOBALS->toppanedwindow);
+        gtk_paned_set_start_child(GTK_PANED(GLOBALS->toppanedwindow), GLOBALS->expanderwindow);
+        gtk_paned_set_resize_start_child(GTK_PANED(GLOBALS->toppanedwindow), FALSE);
+        gtk_paned_set_shrink_start_child(GTK_PANED(GLOBALS->toppanedwindow), FALSE);
+        gtk_paned_set_end_child(GTK_PANED(GLOBALS->toppanedwindow), panedwindow);
+        gtk_paned_set_resize_end_child(GTK_PANED(GLOBALS->toppanedwindow), TRUE);
+        gtk_paned_set_shrink_end_child(GTK_PANED(GLOBALS->toppanedwindow), FALSE);
+
+        if (GLOBALS->toppanedwindow_size_cache) {
+            gtk_paned_set_position(GTK_PANED(GLOBALS->toppanedwindow),
+                                   GLOBALS->toppanedwindow_size_cache);
+            GLOBALS->toppanedwindow_size_cache = 0;
+        }
     }
 
     if (GLOBALS->treeopen_chain_head) {
@@ -1860,9 +1992,7 @@ savefile_bail:
     }
 
     if (!mainwindow_already_built) {
-        gtk_widget_show(top_table);
-        gtk_grid_attach(GTK_GRID(whole_table), top_table, 0, 0, 16, 1);
-
+        /* top_table is already the first child of whole_table. */
         if (!GLOBALS->do_resize_signals) {
             int dri;
             for (dri = 0; dri < 2; dri++) {
@@ -1891,7 +2021,6 @@ savefile_bail:
         gtk_notebook_set_tab_pos(GTK_NOTEBOOK(GLOBALS->notebook),
                                  GLOBALS->context_tabposition ? GTK_POS_LEFT : GTK_POS_TOP);
 
-        gtk_widget_show(GLOBALS->notebook);
         gtk_notebook_set_show_tabs(GTK_NOTEBOOK(GLOBALS->notebook),
                                    0); /* hide for first time until next tabs */
         gtk_notebook_set_show_border(GTK_NOTEBOOK(GLOBALS->notebook),
@@ -1923,18 +2052,37 @@ savefile_bail:
         gtk_notebook_set_scrollable(GTK_NOTEBOOK(GLOBALS->notebook), ~0);
     }
 
-    if (!GLOBALS->context_tabposition) {
-        gtk_notebook_append_page(GTK_NOTEBOOK(GLOBALS->notebook),
-                                 GLOBALS->toppanedwindow ? GLOBALS->toppanedwindow : panedwindow,
-                                 gtk_label_new(GLOBALS->loaded_file_name));
-    } else {
-        char buf[40];
+    {
+        GtkWidget *page_widget =
+            GLOBALS->toppanedwindow ? GLOBALS->toppanedwindow : panedwindow;
 
-        sprintf(buf, "%d", GLOBALS->num_notebook_pages_cumulative);
+        if ((GLOBALS->loaded_file_type == MISSING_FILE) && (!GLOBALS->toppanedwindow)) {
+            /* Empty state: keep the normal paned hierarchy alive underneath
+             * (other code assumes it exists) but cover it with an
+             * AdwStatusPage until a dump is opened or dropped. */
+            GtkWidget *overlay = gtk_overlay_new();
+            GtkWidget *status = create_empty_state_page();
 
-        gtk_notebook_append_page(GTK_NOTEBOOK(GLOBALS->notebook),
-                                 GLOBALS->toppanedwindow ? GLOBALS->toppanedwindow : panedwindow,
-                                 gtk_label_new(buf));
+            gtk_widget_set_hexpand(status, TRUE);
+            gtk_widget_set_vexpand(status, TRUE);
+            gtk_overlay_set_child(GTK_OVERLAY(overlay), page_widget);
+            gtk_overlay_add_overlay(GTK_OVERLAY(overlay), status);
+            page_widget = overlay;
+        }
+
+        if (!GLOBALS->context_tabposition) {
+            gtk_notebook_append_page(GTK_NOTEBOOK(GLOBALS->notebook),
+                                     page_widget,
+                                     gtk_label_new(GLOBALS->loaded_file_name));
+        } else {
+            char buf[40];
+
+            sprintf(buf, "%d", GLOBALS->num_notebook_pages_cumulative);
+
+            gtk_notebook_append_page(GTK_NOTEBOOK(GLOBALS->notebook),
+                                     page_widget,
+                                     gtk_label_new(buf));
+        }
     }
 
     if (mainwindow_already_built) {
@@ -1942,17 +2090,14 @@ savefile_bail:
         return (0);
     }
 
-    gtk_grid_attach(GTK_GRID(whole_table), GLOBALS->notebook, 0, 1, 16, 255);
     gtk_widget_set_hexpand(GLOBALS->notebook, TRUE);
     gtk_widget_set_vexpand(GLOBALS->notebook, TRUE);
+    gtk_box_append(GTK_BOX(whole_table), GLOBALS->notebook);
 
-    gtk_widget_show(whole_table);
+    gtk_widget_set_hexpand(whole_table, TRUE);
+    gtk_widget_set_vexpand(whole_table, TRUE);
 
-    gtk_box_pack_end(GTK_BOX(main_vbox),
-                     whole_table,
-                     TRUE,
-                     TRUE,
-                     0); /* prevents shrinkage of signal/waves windows if no waves loaded */
+    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(wave_toolbar_view), whole_table);
 
     GwMarker *primary_marker = gw_project_get_primary_marker(GLOBALS->project);
     if (gw_marker_is_enabled(primary_marker)) {
@@ -1964,6 +2109,10 @@ savefile_bail:
 
     set_window_xypos(GLOBALS->initial_window_xpos, GLOBALS->initial_window_ypos);
     GLOBALS->xy_ignore_main_c_1 = 1;
+
+    if (wave_main_window) {
+        gtk_window_present(GTK_WINDOW(wave_main_window));
+    }
 
     if (GLOBALS->logfile) {
         struct logfile_chain *lprev;
@@ -2161,8 +2310,9 @@ savefile_bail:
                     time_update();
                 }
 
-                while (gtk_events_pending())
-                    gtk_main_iteration();
+                while (g_main_context_iteration(NULL, FALSE)) {
+                    /* drain pending events for the dual-head IPC loop */
+                }
 
                 GLOBALS->dual_race_lock = 0;
 
@@ -2181,7 +2331,9 @@ savefile_bail:
             exit(255);
         }
     } else {
-        gtk_main();
+        if (wave_application) {
+            g_application_run(G_APPLICATION(wave_application), 0, NULL);
+        }
     }
 
     wcp_gtkwave_shutdown();
@@ -2195,7 +2347,23 @@ savefile_bail:
 
 void get_window_size(int *x, int *y)
 {
-    gtk_window_get_size(GTK_WINDOW(GLOBALS->mainwindow), x, y);
+    GtkWidget *window = GLOBALS->mainwindow;
+    int width = 0, height = 0;
+
+    if (!x || !y) {
+        return;
+    }
+
+    if (window) {
+        width = gtk_widget_get_width(window);
+        height = gtk_widget_get_height(window);
+        if ((width <= 0) || (height <= 0)) {
+            gtk_window_get_default_size(GTK_WINDOW(window), &width, &height);
+        }
+    }
+
+    *x = width;
+    *y = height;
 }
 
 void set_window_size(int x, int y)
@@ -2208,28 +2376,29 @@ void set_window_size(int x, int y)
         GLOBALS->initial_window_width = x;
         GLOBALS->initial_window_height = y;
     } else {
-#ifdef WAVE_USE_XID
-        if (!GLOBALS->socket_xid)
-#endif
-        {
-#ifdef MAC_INTEGRATION
-            gtk_window_resize(GTK_WINDOW(GLOBALS->mainwindow), x, y);
-#else
-            gtk_window_set_default_size(GTK_WINDOW(GLOBALS->mainwindow), x, y);
-#endif
-        }
+        /* GTK4 has no gtk_window_resize(); default size is the supported
+         * way to express the initial geometry. */
+        gtk_window_set_default_size(GTK_WINDOW(GLOBALS->mainwindow), x, y);
     }
 }
 
 void get_window_xypos(int *root_x, int *root_y)
 {
+    if (!root_x || !root_y) {
+        return;
+    }
+
+    *root_x = 0;
+    *root_y = 0;
+
     if (!GLOBALS->mainwindow)
         return;
 
-    gtk_window_get_position(GTK_WINDOW(GLOBALS->mainwindow), root_x, root_y);
-
+    /* GTK4 deliberately hides toplevel coordinates (and Wayland forbids
+     * positioning them).  Report a stable origin so the delta bookkeeping
+     * around save-file positions stays well defined. */
     if (!GLOBALS->initial_window_get_valid) {
-        if ((gtk_widget_get_window(GLOBALS->mainwindow))) {
+        if (gtk_widget_get_mapped(GLOBALS->mainwindow)) {
             GLOBALS->initial_window_get_valid = 1;
             GLOBALS->initial_window_xpos_get = *root_x;
             GLOBALS->initial_window_ypos_get = *root_y;
@@ -2244,20 +2413,15 @@ void get_window_xypos(int *root_x, int *root_y)
 
 void set_window_xypos(int root_x, int root_y)
 {
-#ifdef MAC_INTEGRATION
-    if (GLOBALS->num_notebook_pages > 1)
-        return;
-#else
     if (GLOBALS->xy_ignore_main_c_1)
         return;
-#endif
 
-#if !defined __MINGW32__
     GLOBALS->initial_window_xpos = root_x;
     GLOBALS->initial_window_ypos = root_y;
 
     if (!GLOBALS->mainwindow)
         return;
+
     if ((GLOBALS->initial_window_xpos >= 0) || (GLOBALS->initial_window_ypos >= 0)) {
         if (GLOBALS->initial_window_xpos < 0) {
             GLOBALS->initial_window_xpos = 0;
@@ -2265,9 +2429,10 @@ void set_window_xypos(int root_x, int root_y)
         if (GLOBALS->initial_window_ypos < 0) {
             GLOBALS->initial_window_ypos = 0;
         }
-        gtk_window_move(GTK_WINDOW(GLOBALS->mainwindow),
-                        GLOBALS->initial_window_xpos,
-                        GLOBALS->initial_window_ypos);
+
+        /* GTK4 removed gtk_window_move(); on Wayland positioning is not
+         * permitted at all.  Keep the requested coordinates for the save
+         * file but let the compositor place the window. */
 
         if (!GLOBALS->initial_window_set_valid) {
             GLOBALS->initial_window_set_valid = 1;
@@ -2275,7 +2440,6 @@ void set_window_xypos(int root_x, int root_y)
             GLOBALS->initial_window_ypos_set = GLOBALS->initial_window_ypos;
         }
     }
-#endif
 }
 
 /*

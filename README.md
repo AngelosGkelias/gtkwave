@@ -6,27 +6,30 @@ GTKWave is a fully featured GTK+ based wave viewer for Unix and Win32 which read
 
 ### Installing dependencies
 
-Debian, Ubuntu:
+Debian, Ubuntu (Ubuntu 24.04+ or Debian 13+, for GTK 4.12+ and libadwaita 1.4+):
 
 ```sh
-apt install build-essential meson gperf flex desktop-file-utils libgtk-3-dev libgtk-4-dev \
-            libbz2-dev libjudy-dev libgirepository1.0-dev libjson-glib-dev
+apt install build-essential meson gperf flex desktop-file-utils libgtk-4-dev \
+            libadwaita-1-dev libbz2-dev libjudy-dev libgirepository1.0-dev libjson-glib-dev
 ```
 
 Fedora:
 
 ```sh
-dnf install meson gperf flex glib2-devel gcc gcc-c++ gtk3-devel gtk4-devel \
+dnf install meson gperf flex glib2-devel gcc gcc-c++ gtk4-devel libadwaita-devel \
             gobject-introspection-devel desktop-file-utils tcl
 ```
 
 macOS:
 
 ```sh
-brew install desktop-file-utils shared-mime-info       \
-             gobject-introspection gtk-mac-integration \
-             meson ninja pkg-config gtk+3 gtk4 json-glib
+brew install desktop-file-utils shared-mime-info \
+             gobject-introspection \
+             meson ninja pkg-config gtk4 libadwaita json-glib
 ```
+
+The optional `twinwave` helper splits its argument list at `+` or `++` and
+opens two synchronized GTK 4 windows; GTKWave itself uses GTK 4 and libadwaita.
 
 ### Building GTKWave
 

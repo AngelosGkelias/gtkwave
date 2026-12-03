@@ -6,7 +6,7 @@
 G_BEGIN_DECLS
 
 #define GW_TYPE_MOUSEOVER (gw_mouseover_get_type())
-G_DECLARE_FINAL_TYPE(GwMouseover, gw_mouseover, GW, MOUSEOVER, GtkWindow)
+G_DECLARE_FINAL_TYPE(GwMouseover, gw_mouseover, GW, MOUSEOVER, GtkPopover)
 
 GtkWidget *gw_mouseover_new(void);
 void gw_mouseover_update(GwMouseover *self, GwTrace *trace, GwTime t);

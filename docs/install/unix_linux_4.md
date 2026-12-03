@@ -7,7 +7,7 @@ for all notable changes.
 
 ## Installing dependencies
 
-Debian, Ubuntu:
+Debian, Ubuntu (Ubuntu 24.04+ or Debian 13+, for GTK 4.12+ and libadwaita 1.4+):
 
 ```bash
 sudo apt install \
@@ -18,8 +18,8 @@ sudo apt install \
     flex \
     desktop-file-utils \
     libbz2-dev \
-    libgtk-3-dev \
-    libgtk-4-dev \    
+    libgtk-4-dev \
+    libadwaita-1-dev \
     libgirepository1.0-dev \
     libjson-glib-dev
 ```
@@ -36,11 +36,14 @@ sudo dnf install \
     flex \
     desktop-file-utils \
     glib2-devel \
-    gtk3-devel \
     gtk4-devel \
+    libadwaita-devel \
     gobject-introspection-devel \
     json-glib-devel
 ```
+
+The optional `twinwave` helper splits its argument list at `+` or `++` and
+opens two synchronized GTK 4 windows; GTKWave itself uses GTK 4 and libadwaita.
 
 ## Compiling and Installing
 

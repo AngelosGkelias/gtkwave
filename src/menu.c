@@ -16,6 +16,7 @@
 #include "globals.h"
 #include <config.h>
 #include <string.h>
+#include <adwaita.h>
 #include "gtk23compat.h"
 #include "main.h"
 #include "menu.h"
@@ -42,9 +43,14 @@
 #undef WAVE_USE_MENU_BLACKOUTS
 
 static gtkwave_mlist_t menu_items[WV_MENU_NUMITEMS];
-static GtkWidget **menu_wlist = NULL;
 
 extern char *gtkwave_argv0_cached; /* for new window */
+
+/* GTK4 menu action/model helpers, implemented at the bottom of this file */
+static gboolean menu_item_get_active(int index);
+static void menu_item_set_active(int index, gboolean active);
+static void menu_refresh_accelerators(void);
+static void menu_apply_action_sensitivity(void);
 
 /* marshals for handling menu items vs button pressed items */
 
@@ -195,46 +201,95 @@ static void menu_def_ruler(gpointer null_data, guint callback_action, GtkWidget 
 
 /* marker locking */
 
+/*
+ * Walk the enabled named markers in one direction and lock the primary marker
+ * to the next one.  If no named marker exists yet, create the first one at the
+ * current primary-marker position so the accelerator has a useful, non-fatal
+ * action even on a fresh trace.
+ *
+ * The old GTKWave 3 implementation kept a parallel array of marker times.  The
+ * 4.x project now owns GwNamedMarkers/GwMarker objects, but the user-visible
+ * behaviour is the same: Q/W select the previous/next named marker and
+ * update_time_box() keeps the selected marker following the primary marker.
+ */
+static void lock_named_marker(int direction)
+{
+    GwNamedMarkers *markers;
+    GwMarker *primary_marker;
+    GwMarker *marker = NULL;
+    guint count;
+    guint candidate;
+    gboolean found = FALSE;
+    int current;
+
+    if (GLOBALS->project == NULL)
+        return;
+
+    markers = gw_project_get_named_markers(GLOBALS->project);
+    if (markers == NULL)
+        return;
+
+    count = gw_named_markers_get_number_of_markers(markers);
+    if (count == 0)
+        return;
+
+    current = GLOBALS->named_marker_lock_idx;
+    if ((current < 0) || ((guint)current >= count)) {
+        candidate = (direction > 0) ? 0 : (count - 1);
+    } else if (direction > 0) {
+        candidate = ((guint)current + 1) % count;
+    } else {
+        candidate = ((guint)current == 0) ? (count - 1) : ((guint)current - 1);
+    }
+
+    for (guint i = 0; i < count; i++) {
+        marker = gw_named_markers_get(markers, candidate);
+        if (marker != NULL && gw_marker_is_enabled(marker)) {
+            found = TRUE;
+            break;
+        }
+
+        if (direction > 0) {
+            candidate = (candidate + 1) % count;
+        } else {
+            candidate = (candidate == 0) ? (count - 1) : (candidate - 1);
+        }
+    }
+
+    if (!found) {
+        candidate = 0;
+        marker = gw_named_markers_get(markers, candidate);
+        if (marker == NULL)
+            return;
+
+        primary_marker = gw_project_get_primary_marker(GLOBALS->project);
+        gw_marker_set_position(marker,
+                               (primary_marker != NULL && gw_marker_is_enabled(primary_marker))
+                                   ? gw_marker_get_position(primary_marker)
+                                   : 0);
+        gw_marker_set_enabled(marker, TRUE);
+    }
+
+    GLOBALS->named_marker_lock_idx = (int)candidate;
+
+    primary_marker = gw_project_get_primary_marker(GLOBALS->project);
+    if (primary_marker != NULL) {
+        gw_marker_set_position(primary_marker, gw_marker_get_position(marker));
+        gw_marker_set_enabled(primary_marker, TRUE);
+    }
+
+    update_time_box();
+    GLOBALS->signalwindow_width_dirty = 1;
+    redraw_signals_and_waves();
+}
+
 static void lock_marker_left(gpointer null_data, guint callback_action, GtkWidget *widget)
 {
     (void)null_data;
     (void)callback_action;
     (void)widget;
 
-    g_error("lock_marker_left disabled");
-
-    // int ent_idx = GLOBALS->named_marker_lock_idx;
-    // int i;
-    // int success = 0;
-
-    // if (ent_idx < 0)
-    //     ent_idx = WAVE_NUM_NAMED_MARKERS;
-    // ent_idx--;
-    // if (ent_idx < 0)
-    //     ent_idx = WAVE_NUM_NAMED_MARKERS - 1;
-
-    // for (i = 0; i < WAVE_NUM_NAMED_MARKERS; i++) {
-    //     if (GLOBALS->named_markers[ent_idx] >= 0) {
-    //         success = 1;
-    //         break;
-    //     }
-
-    //     ent_idx--;
-    //     if (ent_idx < 0)
-    //         ent_idx = WAVE_NUM_NAMED_MARKERS - 1;
-    // }
-
-    // if (!success) {
-    //     ent_idx = 0;
-    //     GLOBALS->named_markers[ent_idx] = GLOBALS->tims.marker;
-    // }
-
-    // GLOBALS->named_marker_lock_idx = ent_idx;
-    // GLOBALS->tims.marker = GLOBALS->named_markers[ent_idx];
-
-    // update_time_box();
-    // GLOBALS->signalwindow_width_dirty = 1;
-    // redraw_signals_and_waves();
+    lock_named_marker(-1);
 }
 
 static void lock_marker_right(gpointer null_data, guint callback_action, GtkWidget *widget)
@@ -243,41 +298,7 @@ static void lock_marker_right(gpointer null_data, guint callback_action, GtkWidg
     (void)callback_action;
     (void)widget;
 
-    g_error("lock_marker_right disabled");
-
-    // int ent_idx = GLOBALS->named_marker_lock_idx;
-    // int i;
-    // int success = 0;
-
-    // if (ent_idx < 0)
-    //     ent_idx = -1; /* not really necessary */
-    // ent_idx++;
-    // if (ent_idx > (WAVE_NUM_NAMED_MARKERS - 1))
-    //     ent_idx = 0;
-
-    // for (i = 0; i < WAVE_NUM_NAMED_MARKERS; i++) {
-    //     if (GLOBALS->named_markers[ent_idx] >= 0) {
-    //         success = 1;
-    //         break;
-    //     }
-
-    //     ent_idx++;
-    //     if (ent_idx > (WAVE_NUM_NAMED_MARKERS - 1))
-    //         ent_idx = 0;
-    // }
-
-    // if (!success) {
-    //     ent_idx = 0;
-    //     GLOBALS->named_markers[ent_idx] = GLOBALS->tims.marker;
-    // }
-
-    // GLOBALS->named_marker_lock_idx = ent_idx;
-    // GLOBALS->tims.marker = GLOBALS->named_markers[ent_idx];
-
-    // update_time_box();
-
-    // GLOBALS->signalwindow_width_dirty = 1;
-    // redraw_signals_and_waves();
+    lock_named_marker(1);
 }
 
 static void unlock_marker(gpointer null_data, guint callback_action, GtkWidget *widget)
@@ -294,48 +315,51 @@ static void unlock_marker(gpointer null_data, guint callback_action, GtkWidget *
 
 /* toggles for time dimension conversion */
 
-static void menu_scale_to_td_common(GtkCheckMenuItem *menu_item, char dimension)
+static void menu_scale_to_td_common(guint menu_index, char dimension)
 {
-    if (gtk_check_menu_item_get_active(menu_item)) {
+    if (menu_item_get_active(menu_index)) {
         GLOBALS->scale_to_time_dimension = dimension;
         set_scale_to_time_dimension_toggles();
         redraw_signals_and_waves();
+    } else {
+        /* Radio semantics: the active scale cannot be toggled off. */
+        set_scale_to_time_dimension_toggles();
     }
 }
 
 void menu_scale_to_td_x(gpointer data, guint callback_action, GtkWidget *widget)
 {
-    menu_scale_to_td_common(GTK_CHECK_MENU_ITEM(data), 0);
+    menu_scale_to_td_common(callback_action, 0);
 }
 
 void menu_scale_to_td_s(gpointer data, guint callback_action, GtkWidget *widget)
 {
-    menu_scale_to_td_common(GTK_CHECK_MENU_ITEM(data), 's');
+    menu_scale_to_td_common(callback_action, 's');
 }
 
 void menu_scale_to_td_m(gpointer data, guint callback_action, GtkWidget *widget)
 {
-    menu_scale_to_td_common(GTK_CHECK_MENU_ITEM(data), 'm');
+    menu_scale_to_td_common(callback_action, 'm');
 }
 
 void menu_scale_to_td_u(gpointer data, guint callback_action, GtkWidget *widget)
 {
-    menu_scale_to_td_common(GTK_CHECK_MENU_ITEM(data), 'u');
+    menu_scale_to_td_common(callback_action, 'u');
 }
 
 void menu_scale_to_td_n(gpointer data, guint callback_action, GtkWidget *widget)
 {
-    menu_scale_to_td_common(GTK_CHECK_MENU_ITEM(data), 'n');
+    menu_scale_to_td_common(callback_action, 'n');
 }
 
 void menu_scale_to_td_p(gpointer data, guint callback_action, GtkWidget *widget)
 {
-    menu_scale_to_td_common(GTK_CHECK_MENU_ITEM(data), 'p');
+    menu_scale_to_td_common(callback_action, 'p');
 }
 
 void menu_scale_to_td_f(gpointer data, guint callback_action, GtkWidget *widget)
 {
-    menu_scale_to_td_common(GTK_CHECK_MENU_ITEM(data), 'f');
+    menu_scale_to_td_common(callback_action, 'f');
 }
 
 /********** transaction procsel filter install ********/
@@ -645,7 +669,7 @@ void wave_scrolling_on(gpointer null_data, guint callback_action, GtkWidget *wid
     (void)widget;
 
     GLOBALS->wave_scrolling =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_MWSON]));
+        menu_item_get_active(WV_MENU_MWSON);
     if (GLOBALS->wave_scrolling) {
         status_text("Wave Scrolling On.\n");
     } else {
@@ -662,7 +686,7 @@ void menu_keep_xz_colors(gpointer null_data, guint callback_action, GtkWidget *w
     (void)widget;
 
     GLOBALS->keep_xz_colors =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_KEEPXZ]));
+        menu_item_get_active(WV_MENU_KEEPXZ);
 
     GLOBALS->signalwindow_width_dirty = 1;
     redraw_signals_and_waves();
@@ -677,7 +701,7 @@ void menu_autocoalesce(gpointer null_data, guint callback_action, GtkWidget *wid
     (void)widget;
 
     GLOBALS->autocoalesce =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_ACOL]));
+        menu_item_get_active(WV_MENU_ACOL);
     if (GLOBALS->autocoalesce) {
         status_text("Autocoalesce On.\n");
     } else {
@@ -692,7 +716,7 @@ void menu_autocoalesce_reversal(gpointer null_data, guint callback_action, GtkWi
     (void)widget;
 
     GLOBALS->autocoalesce_reversal =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_ACOLR]));
+        menu_item_get_active(WV_MENU_ACOLR);
     if (GLOBALS->autocoalesce_reversal) {
         status_text("Autocoalesce Rvs On.\n");
     } else {
@@ -707,7 +731,7 @@ void menu_autoname_bundles_on(gpointer null_data, guint callback_action, GtkWidg
     (void)widget;
 
     GLOBALS->autoname_bundles =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_ABON]));
+        menu_item_get_active(WV_MENU_ABON);
     if (GLOBALS->autoname_bundles) {
         status_text("Autoname On.\n");
     } else {
@@ -809,7 +833,7 @@ void menu_use_roundcaps(gpointer null_data, guint callback_action, GtkWidget *wi
     (void)widget;
 
     GLOBALS->use_roundcaps =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VDRV]));
+        menu_item_get_active(WV_MENU_VDRV);
     if (GLOBALS->use_roundcaps) {
         status_text("Using roundcaps.\n");
     } else {
@@ -826,7 +850,7 @@ void menu_use_full_precision(gpointer null_data, guint callback_action, GtkWidge
     (void)widget;
 
     GLOBALS->use_full_precision =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VFTP]));
+        menu_item_get_active(WV_MENU_VFTP);
     if (!GLOBALS->use_full_precision) {
         status_text("Full Prec Off.\n");
     } else {
@@ -896,7 +920,7 @@ void menu_zoom10_snap(gpointer null_data, guint callback_action, GtkWidget *widg
     (void)widget;
 
     GLOBALS->zoom_pow10_snap =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VZPS]));
+        menu_item_get_active(WV_MENU_VZPS);
     if (!GLOBALS->zoom_pow10_snap) {
         status_text("Pow10 Snap Off.\n");
     } else {
@@ -950,7 +974,7 @@ void menu_enable_constant_marker_update(gpointer null_data,
     (void)widget;
 
     GLOBALS->constant_marker_update =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VCMU]));
+        menu_item_get_active(WV_MENU_VCMU);
     if (GLOBALS->constant_marker_update) {
         status_text("Constant marker update enabled.\n");
     } else {
@@ -966,7 +990,7 @@ void menu_enable_dynamic_resize(gpointer null_data, guint callback_action, GtkWi
     int i;
 
     GLOBALS->do_resize_signals =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VDR]));
+        menu_item_get_active(WV_MENU_VDR);
     if (GLOBALS->do_resize_signals) {
         status_text("Resizing enabled.\n");
     } else {
@@ -1051,17 +1075,32 @@ void menu_version(gpointer null_data, guint callback_action, GtkWidget *widget)
         NULL,
     };
 
-    // clang-format off
-    gtk_show_about_dialog(NULL,
-                          "program-name", "GTKWave",
-                          "logo-icon-name", "io.github.gtkwave.GTKWave",
-                          "version", PACKAGE_VERSION,
-                          "copyright", "Copyright 1999-2023 BSI",
-                          "authors", AUTHORS,
-                          "license-type", GTK_LICENSE_GPL_2_0,
-                          "website", "https://gtkwave.sourceforge.net",
-                          NULL);
-    // clang-format on
+    AdwAboutWindow *about;
+
+    /*
+     * AdwAboutWindow is available throughout the libadwaita 1.4 baseline.
+     * Newer libadwaita releases prefer AdwAboutDialog, but using the window
+     * here keeps the declared 1.4 API floor.
+     */
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    about = ADW_ABOUT_WINDOW(adw_about_window_new());
+    adw_about_window_set_application_name(about, "GTKWave");
+    adw_about_window_set_application_icon(about, "io.github.gtkwave.GTKWave");
+    adw_about_window_set_version(about, PACKAGE_VERSION);
+    adw_about_window_set_developer_name(about, "GTKWave contributors");
+    adw_about_window_set_copyright(about, "Copyright 1999-2023 BSI");
+    adw_about_window_set_developers(about, (const char **)AUTHORS);
+    adw_about_window_set_license_type(about, GTK_LICENSE_GPL_2_0);
+    adw_about_window_set_website(about, "https://gtkwave.sourceforge.net");
+    adw_about_window_set_issue_url(about, "https://github.com/gtkwave/gtkwave/issues");
+    G_GNUC_END_IGNORE_DEPRECATIONS
+
+    if (GLOBALS->mainwindow && GTK_IS_WINDOW(GLOBALS->mainwindow)) {
+        gtk_window_set_transient_for(GTK_WINDOW(about), GTK_WINDOW(GLOBALS->mainwindow));
+        gtk_window_set_modal(GTK_WINDOW(about), TRUE);
+    }
+
+    gtk_window_present(GTK_WINDOW(about));
 }
 /**/
 void menu_quit_callback(GtkWidget *widget, gpointer data)
@@ -2628,15 +2667,12 @@ void menu_markerbox(gpointer null_data, guint callback_action, GtkWidget *widget
     GwNamedMarkers *markers = gw_project_get_named_markers(GLOBALS->project);
     GtkWidget *dialog = gw_named_marker_dialog_new(markers);
 
-    // GtkWidget *dialog = g_object_new(GTK_TYPE_DIALOG, "use-header-bar", 1, NULL);
-    // gtk_dialog_add_button(GTK_DIALOG(dialog), "OK", GTK_RESPONSE_OK);
-    // gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_OK);
+    if (GLOBALS->mainwindow && GTK_IS_WINDOW(GLOBALS->mainwindow)) {
+        gtk_window_set_transient_for(GTK_WINDOW(dialog), GTK_WINDOW(GLOBALS->mainwindow));
+        gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+    }
 
-    // GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
-    // gtk_container_add(GTK_CONTAINER(content), gtk_label_new("label"));
-    // gtk_widget_show_all(content);
-
-    gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_window_present(GTK_WINDOW(dialog));
 
     // markerbox("Markers", G_CALLBACK(menu_markerbox_callback));
 }
@@ -3101,46 +3137,51 @@ void menu_write_screengrab_cleanup(GtkWidget *widget, gpointer data)
     (void)widget;
     (void)data;
 
-    GdkWindow *gw;
-    GdkPixbuf *pb = NULL;
     gboolean succ = FALSE;
+    gboolean rendered = FALSE;
 
-    if (!GLOBALS->filesel_ok) {
+    if (!GLOBALS->filesel_ok || !GLOBALS->mainwindow) {
         return;
     }
 
-    gw = gtk_widget_get_window(GTK_WIDGET(GLOBALS->mainwindow));
-    if (gw) {
-        GtkAllocation allocation;
-        int scale = gtk_widget_get_scale_factor(GTK_WIDGET(GLOBALS->mainwindow));
-        gtk_widget_get_allocation(GLOBALS->mainwindow, &allocation);
+    int width = gtk_widget_get_width(GLOBALS->mainwindow);
+    int height = gtk_widget_get_height(GLOBALS->mainwindow);
+    int scale = gtk_widget_get_scale_factor(GLOBALS->mainwindow);
 
-        pb = gdk_pixbuf_get_from_window(gw, 0, 0, allocation.width, allocation.height);
+    if ((width > 0) && (height > 0)) {
+        GtkSnapshot *snapshot = gtk_snapshot_new();
+        GdkPaintable *paintable = gtk_widget_paintable_new(GLOBALS->mainwindow);
 
-        if (pb) {
-            cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24,
-                                                                  allocation.width * scale,
-                                                                  allocation.height * scale);
+        gdk_paintable_snapshot(paintable, GDK_SNAPSHOT(snapshot), width, height);
+        GskRenderNode *node = gtk_snapshot_free_to_node(snapshot);
+
+        if (node) {
+            cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+                                                                  width * scale,
+                                                                  height * scale);
             cairo_t *cr = cairo_create(surface);
 
-            gdk_cairo_set_source_pixbuf(cr, pb, 0, 0);
-            cairo_paint(cr);
+            cairo_scale(cr, scale, scale);
+            gsk_render_node_draw(node, cr);
 
             cairo_status_t rc = cairo_surface_write_to_png(surface, *GLOBALS->fileselbox_text);
             succ = (rc == CAIRO_STATUS_SUCCESS);
+            rendered = TRUE;
 
-            g_object_unref(pb);
-            cairo_surface_destroy(surface);
             cairo_destroy(cr);
+            cairo_surface_destroy(surface);
+            gsk_render_node_unref(node);
         }
+
+        g_object_unref(paintable);
     }
 
     if (!succ) {
         fprintf(stderr,
                 "Error opening imagegrab file '%s' for writing.\n",
                 *GLOBALS->fileselbox_text);
-        if (!pb) {
-            fprintf(stderr, "Why: could not execute gdk_pixbuf_get_from_window().\n");
+        if (!rendered) {
+            fprintf(stderr, "Why: could not render the main window.\n");
         } else {
             perror("Why");
         }
@@ -3874,9 +3915,11 @@ static void open_index_in_forked_editor(uint32_t idx, int typ)
     } else {
         GFile *file = g_file_new_for_path(path);
         gchar *uri = g_file_get_uri(file);
+        GError *error = NULL;
 
-        if (!gtk_show_uri_on_window(GTK_WINDOW(GLOBALS->mainwindow), uri, GDK_CURRENT_TIME, NULL)) {
+        if (!g_app_info_launch_default_for_uri(uri, NULL, &error)) {
             simplereqbox("Could not launch default editor!", 400, path, "OK", NULL, NULL, 1);
+            g_clear_error(&error);
         }
 
         g_free(uri);
@@ -4711,7 +4754,7 @@ void menu_center_zooms(gpointer null_data, guint callback_action, GtkWidget *wid
     (void)widget;
 
     GLOBALS->do_zoom_center =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VCZ]));
+        menu_item_get_active(WV_MENU_VCZ);
     DEBUG(printf("Center Zooms\n"));
 }
 
@@ -4722,7 +4765,7 @@ void menu_show_base(gpointer null_data, guint callback_action, GtkWidget *widget
     (void)widget;
 
     GLOBALS->show_base =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VSBS]));
+        menu_item_get_active(WV_MENU_VSBS);
     GLOBALS->signalwindow_width_dirty = 1;
     redraw_signals_and_waves();
     DEBUG(printf("Show Base Symbols\n"));
@@ -4736,7 +4779,7 @@ void menu_fullscreen(gpointer null_data, guint callback_action, GtkWidget *widge
     (void)widget;
 
     GLOBALS->fullscreen =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_FULLSCR]));
+        menu_item_get_active(WV_MENU_FULLSCR);
     if (GLOBALS->fullscreen) {
         gtk_window_fullscreen(GTK_WINDOW(GLOBALS->mainwindow));
     } else {
@@ -4755,7 +4798,7 @@ void service_fullscreen(GtkWidget *text, gpointer data)
     (void)text;
     (void)data;
 
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_FULLSCR]), TRUE);
+    menu_item_set_active(WV_MENU_FULLSCR, TRUE);
 
     menu_fullscreen(NULL, 0, NULL);
 }
@@ -4767,7 +4810,7 @@ void menu_show_grid(gpointer null_data, guint callback_action, GtkWidget *widget
     (void)widget;
 
     GLOBALS->display_grid =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VSG]));
+        menu_item_get_active(WV_MENU_VSG);
     if (GLOBALS->wave_hslider) {
         g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider), "changed");
         g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider), "value_changed");
@@ -4783,7 +4826,7 @@ void menu_show_wave_highlight(gpointer null_data, guint callback_action, GtkWidg
     (void)widget;
 
     GLOBALS->highlight_wavewindow =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_SHW]));
+        menu_item_get_active(WV_MENU_SHW);
     if (GLOBALS->wave_hslider) {
         g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider), "changed");
         g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider), "value_changed");
@@ -4799,7 +4842,7 @@ void menu_show_filled_high_values(gpointer null_data, guint callback_action, Gtk
     (void)widget;
 
     GLOBALS->fill_waveform =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_FILL1]));
+        menu_item_get_active(WV_MENU_FILL1);
     if (GLOBALS->wave_hslider) {
         g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider), "changed");
         g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider), "value_changed");
@@ -4815,7 +4858,7 @@ void menu_lz_removal(gpointer null_data, guint callback_action, GtkWidget *widge
     (void)widget;
 
     GLOBALS->lz_removal =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_LZ_REMOVAL]));
+        menu_item_get_active(WV_MENU_LZ_REMOVAL);
     if (GLOBALS->signalarea && GLOBALS->wavearea) {
         GLOBALS->signalwindow_width_dirty = 1;
         redraw_signals_and_waves();
@@ -4831,7 +4874,7 @@ void menu_show_mouseover(gpointer null_data, guint callback_action, GtkWidget *w
     (void)widget;
 
     GLOBALS->disable_mouseover =
-        !gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VSMO]));
+        !menu_item_get_active(WV_MENU_VSMO);
     DEBUG(printf("Show Mouseover\n"));
 }
 
@@ -4843,7 +4886,7 @@ void menu_clipboard_mouseover(gpointer null_data, guint callback_action, GtkWidg
     (void)widget;
 
     GLOBALS->clipboard_mouseover =
-        gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VSMC]));
+        menu_item_get_active(WV_MENU_VSMC);
     DEBUG(printf("Mouseover Copies To Clipboard\n"));
 }
 /**/
@@ -5521,14 +5564,14 @@ void set_scale_to_time_dimension_toggles(void)
     }
 
     for (i = WV_MENU_TDSCALEX; i <= WV_MENU_TDSCALEF; i++) {
-        gboolean is_active = gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menu_wlist[i]));
+        gboolean is_active = menu_item_get_active(i);
         if (i != ii) {
             if (is_active) {
-                gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[i]), FALSE);
+                menu_item_set_active(i, FALSE);
             }
         } else {
             if (!is_active) {
-                gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[i]), TRUE);
+                menu_item_set_active(i, TRUE);
             }
         }
     }
@@ -5541,47 +5584,28 @@ void set_menu_toggles(void)
 {
     GLOBALS->quiet_checkmenu = 1;
 
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VZPS]),
-                                   GLOBALS->zoom_pow10_snap);
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_FULLSCR]),
-                                   GLOBALS->fullscreen);
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VSG]),
-                                   GLOBALS->display_grid);
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_SHW]),
-                                   GLOBALS->highlight_wavewindow);
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_FILL1]),
-                                   GLOBALS->fill_waveform);
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_LZ_REMOVAL]),
-                                   GLOBALS->lz_removal);
+    menu_item_set_active(WV_MENU_VZPS, GLOBALS->zoom_pow10_snap);
+    menu_item_set_active(WV_MENU_FULLSCR, GLOBALS->fullscreen);
+    menu_item_set_active(WV_MENU_VSG, GLOBALS->display_grid);
+    menu_item_set_active(WV_MENU_SHW, GLOBALS->highlight_wavewindow);
+    menu_item_set_active(WV_MENU_FILL1, GLOBALS->fill_waveform);
+    menu_item_set_active(WV_MENU_LZ_REMOVAL, GLOBALS->lz_removal);
 
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VSMO]),
-                                   !GLOBALS->disable_mouseover);
+    menu_item_set_active(WV_MENU_VSMO, !GLOBALS->disable_mouseover);
 
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VSMC]),
-                                   GLOBALS->clipboard_mouseover);
+    menu_item_set_active(WV_MENU_VSMC, GLOBALS->clipboard_mouseover);
 
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VSBS]),
-                                   GLOBALS->show_base);
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VDR]),
-                                   GLOBALS->do_resize_signals);
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VCMU]),
-                                   GLOBALS->constant_marker_update);
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VCZ]),
-                                   GLOBALS->do_zoom_center);
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VDRV]),
-                                   GLOBALS->use_roundcaps);
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_MWSON]),
-                                   GLOBALS->wave_scrolling);
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_ABON]),
-                                   GLOBALS->autoname_bundles);
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_VFTP]),
-                                   GLOBALS->use_full_precision);
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_ACOL]),
-                                   GLOBALS->autocoalesce);
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_ACOLR]),
-                                   GLOBALS->autocoalesce_reversal);
-    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menu_wlist[WV_MENU_KEEPXZ]),
-                                   GLOBALS->keep_xz_colors);
+    menu_item_set_active(WV_MENU_VSBS, GLOBALS->show_base);
+    menu_item_set_active(WV_MENU_VDR, GLOBALS->do_resize_signals);
+    menu_item_set_active(WV_MENU_VCMU, GLOBALS->constant_marker_update);
+    menu_item_set_active(WV_MENU_VCZ, GLOBALS->do_zoom_center);
+    menu_item_set_active(WV_MENU_VDRV, GLOBALS->use_roundcaps);
+    menu_item_set_active(WV_MENU_MWSON, GLOBALS->wave_scrolling);
+    menu_item_set_active(WV_MENU_ABON, GLOBALS->autoname_bundles);
+    menu_item_set_active(WV_MENU_VFTP, GLOBALS->use_full_precision);
+    menu_item_set_active(WV_MENU_ACOL, GLOBALS->autocoalesce);
+    menu_item_set_active(WV_MENU_ACOLR, GLOBALS->autocoalesce_reversal);
+    menu_item_set_active(WV_MENU_KEEPXZ, GLOBALS->keep_xz_colors);
 
     set_scale_to_time_dimension_toggles();
     GLOBALS->quiet_checkmenu = 0;
@@ -5597,49 +5621,18 @@ void kill_main_menu_accelerators(void)
     for (i = 0; i < WV_MENU_NUMITEMS; i++) {
         menu_items[i].accelerator = NULL;
     }
+
+    menu_refresh_accelerators();
 }
 
 /*
- * create the menu through an itemfactory instance
+ * Update action sensitivity after a file is loaded/closed.  Keeping this in
+ * one place means the menu model and the keyboard shortcuts cannot drift
+ * apart.
  */
-
 void menu_set_sensitive(void)
 {
-    int nmenu_items = sizeof(menu_items) / sizeof(menu_items[0]);
-    int i;
-    GtkWidget *mw;
-#ifdef WAVE_USE_MENU_BLACKOUTS
-    for (i = 0; i < (sizeof(menu_blackouts) / sizeof(char *)); i++) {
-        mw = gtk_item_factory_get_widget(GLOBALS->item_factory_menu_c_1, menu_blackouts[i]);
-        if (mw)
-            gtk_widget_set_sensitive(mw, TRUE);
-    }
-#endif
-
-    for (i = 0; i < nmenu_items; i++) {
-        switch (i) {
-            case WV_MENU_FONVT:
-            case WV_MENU_WCLOSE:
-            case WV_MENU_FQY:
-#ifdef MAC_INTEGRATION
-            case WV_MENU_HWM:
-#endif
-            case WV_MENU_HWV:
-                break;
-
-            default:
-                mw = menu_wlist[i];
-                if (mw) {
-#ifdef MAC_INTEGRATION
-                    if (menu_items[i].callback)
-#endif
-                    {
-                        gtk_widget_set_sensitive(mw, TRUE);
-                    }
-                }
-                break;
-        }
-    }
+    menu_apply_action_sensitivity();
 }
 
 /*
@@ -5690,14 +5683,14 @@ int set_wave_menu_accelerator(const char *str)
     char *accel;
     int i;
 
-    path = strchr(str, '\"');
+    path = (char *)strchr(str, '\"');
     if (!path)
         return (1);
     path++;
     if (!*path)
         return (1);
 
-    pathend = strchr(path, '\"');
+    pathend = (char *)strchr(path, '\"');
     if (!pathend)
         return (1);
 
@@ -5735,6 +5728,8 @@ int set_wave_menu_accelerator(const char *str)
             }
         }
     }
+
+    menu_refresh_accelerators();
 
     return (0);
 }
@@ -5967,34 +5962,187 @@ static gtkwave_mlist_t popmenu_items[] = {
     WAVE_GTKIFE("/Trace Properties", NULL, menu_showchangeall, WV_MENU_ESCFH, "<Item>"),
 };
 
-void do_popup_menu(GtkWidget *my_widget, GdkEventButton *event)
+static GtkWidget *menu_signal_popup_cache = NULL;
+static GtkWidget *menu_sst_popup_cache = NULL;
+
+/*
+ * Popovers are usually parented to the widget that was clicked.  GtkTreeView
+ * is special: it manually keeps its column-header button beneath a "header"
+ * CSS subnode, while the widget child list holds that button directly.  A
+ * plain gtk_widget_set_parent() appends after the last widget child and asks
+ * the CSS machinery to insert after the header button's node, which is not a
+ * child of the treeview's node, tripping gtk_css_node_insert_after().
+ * Inserting the popover as the first widget child passes a NULL previous
+ * sibling and avoids the mismatch.  The treeview ignores popover children in
+ * its layout, and normal widgets keep the usual append behaviour.
+ */
+static void menu_popup_set_parent(GtkWidget *popover, GtkWidget *parent)
 {
-    (void)my_widget;
-    (void)event;
+    GtkWidget *first_child = NULL;
 
-    GtkWidget *menu;
-    if (!GLOBALS->signal_popup_menu) {
-        int nmenu_items = sizeof(popmenu_items) / sizeof(popmenu_items[0]);
-
-        // TODO: disable menu items instead
-        // #if !defined __MINGW32__
-        //         if (!GLOBALS->stem_path_string_table) {
-        //             nmenu_items = nmenu_items -
-        //                           2; /* to remove WV_MENU_OPENHS, WV_MENU_OPENIHS -> keep at end
-        //                           of list! */
-        //         } else {
-        //             if (!GLOBALS->istem_struct_base) {
-        //                 nmenu_items--; /* remove "/Open Source Instantiation" if not present */
-        //             }
-        //         }
-        // #endif
-
-        GLOBALS->signal_popup_menu = menu = alt_menu(popmenu_items, nmenu_items, NULL, NULL, FALSE);
-    } else {
-        menu = GLOBALS->signal_popup_menu;
+    if (GTK_IS_TREE_VIEW(parent)) {
+        first_child = gtk_widget_get_first_child(parent);
     }
 
-    gtk_menu_popup_at_pointer(GTK_MENU(menu), NULL);
+    if (first_child) {
+        gtk_widget_insert_before(popover, parent, first_child);
+    } else {
+        gtk_widget_set_parent(popover, parent);
+    }
+}
+
+static GtkWidget *menu_popup_get(GtkWidget *anchor,
+                                 gtkwave_mlist_t *items,
+                                 int n_items,
+                                 GtkWidget **cache)
+{
+    GtkWidget *popover = *cache;
+
+    if (!popover) {
+        popover = alt_menu(items, n_items, NULL, NULL, FALSE);
+        *cache = popover;
+        g_object_add_weak_pointer(G_OBJECT(popover), (gpointer *)cache);
+    }
+
+    if (anchor && (gtk_widget_get_parent(popover) != anchor)) {
+        g_object_ref(popover);
+        if (gtk_widget_get_parent(popover)) {
+            gtk_widget_unparent(popover);
+        }
+        menu_popup_set_parent(popover, anchor);
+        g_object_unref(popover);
+    }
+
+    return popover;
+}
+
+static gboolean menu_event_position(GtkWidget *widget, GdkEvent *event, double *x, double *y)
+{
+    double surface_x, surface_y;
+    double transform_x, transform_y;
+    GtkNative *native;
+    graphene_point_t point, widget_point;
+
+    if (!gdk_event_get_position(event, &surface_x, &surface_y))
+        return FALSE;
+
+    native = gtk_widget_get_native(widget);
+    if (!native) {
+        *x = surface_x;
+        *y = surface_y;
+        return TRUE;
+    }
+
+    gtk_native_get_surface_transform(native, &transform_x, &transform_y);
+    point = GRAPHENE_POINT_INIT(surface_x - transform_x, surface_y - transform_y);
+    if (gtk_widget_compute_point(GTK_WIDGET(native), widget, &point, &widget_point)) {
+        *x = widget_point.x;
+        *y = widget_point.y;
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
+static gboolean menu_point_to_anchor(GtkWidget *source,
+                                     GtkWidget *anchor,
+                                     double source_x,
+                                     double source_y,
+                                     double *anchor_x,
+                                     double *anchor_y)
+{
+    graphene_point_t point = GRAPHENE_POINT_INIT(source_x, source_y);
+    graphene_point_t result;
+
+    if (!source || !anchor)
+        return FALSE;
+
+    if (!gtk_widget_compute_point(source, anchor, &point, &result))
+        return FALSE;
+
+    *anchor_x = result.x;
+    *anchor_y = result.y;
+    return TRUE;
+}
+
+static void menu_popup_at_position(GtkWidget *popover,
+                                   GtkWidget *anchor,
+                                   GtkWidget *source,
+                                   gboolean has_position,
+                                   double source_x,
+                                   double source_y)
+{
+    double x = 0.0;
+    double y = 0.0;
+    gboolean have_point = FALSE;
+
+    if (has_position) {
+        have_point =
+            menu_point_to_anchor(source, anchor, source_x, source_y, &x, &y);
+    }
+
+    if (!have_point && source) {
+        have_point = menu_point_to_anchor(source,
+                                          anchor,
+                                          gtk_widget_get_width(source) / 2.0,
+                                          gtk_widget_get_height(source) / 2.0,
+                                          &x,
+                                          &y);
+    }
+
+    if (have_point) {
+        GdkRectangle rect = {(int)x, (int)y, 1, 1};
+
+        gtk_popover_set_pointing_to(GTK_POPOVER(popover), &rect);
+    }
+
+    gtk_popover_popup(GTK_POPOVER(popover));
+}
+
+static GtkWidget *menu_popup_show(GtkWidget *source,
+                                  GdkEvent *event,
+                                  gboolean has_position,
+                                  double source_x,
+                                  double source_y,
+                                  gtkwave_mlist_t *items,
+                                  int n_items,
+                                  GtkWidget **cache)
+{
+    GtkWidget *anchor = source;
+    GtkWidget *menu;
+
+    if (!has_position && event) {
+        double x, y;
+
+        if (menu_event_position(source, event, &x, &y)) {
+            source_x = x;
+            source_y = y;
+            has_position = TRUE;
+        }
+    }
+
+    menu = menu_popup_get(anchor, items, n_items, cache);
+    menu_popup_at_position(menu, anchor, source, has_position, source_x, source_y);
+
+    return menu;
+}
+
+void do_popup_menu(GtkWidget *my_widget, GdkEvent *event)
+{
+    GtkWidget *source = my_widget;
+    GtkWidget *menu;
+    int nmenu_items = sizeof(popmenu_items) / sizeof(popmenu_items[0]);
+
+    if (!source || !gtk_widget_get_realized(source)) {
+        source = GLOBALS->signalarea;
+    }
+    if (!source) {
+        return;
+    }
+
+    menu = menu_popup_show(source, event, FALSE, 0.0, 0.0, popmenu_items, nmenu_items,
+                           &menu_signal_popup_cache);
+    GLOBALS->signal_popup_menu = menu; /* compatibility with globals copies */
 }
 
 /***************************/
@@ -6020,32 +6168,42 @@ static gtkwave_mlist_t sst_popmenu_items[] = {
 #endif
 };
 
-void do_sst_popup_menu(GtkWidget *my_widget, GdkEventButton *event)
+void do_sst_popup_menu(GtkWidget *my_widget, GdkEvent *event)
 {
-    (void)my_widget;
-    (void)event;
-
+    GtkWidget *source = my_widget;
     GtkWidget *menu;
-    if (!GLOBALS->sst_signal_popup_menu) {
-        int nmenu_items = sizeof(sst_popmenu_items) / sizeof(sst_popmenu_items[0]);
+    int nmenu_items = sizeof(sst_popmenu_items) / sizeof(sst_popmenu_items[0]);
 
-        // TODO: disable menu items instead
-        // #if !defined __MINGW32__
-        //         if (!GLOBALS->stem_path_string_table) {
-        //             nmenu_items -= 2; /* remove all stems popups */
-        //         } else if (!GLOBALS->istem_struct_base) {
-        //             nmenu_items--; /* remove "/Open Source Instantiation" if not present */
-        //         }
-        //         /* still have recurse import popup */
-        // #endif
-
-        GLOBALS->sst_signal_popup_menu = menu =
-            alt_menu(sst_popmenu_items, nmenu_items, NULL, NULL, FALSE);
-    } else {
-        menu = GLOBALS->sst_signal_popup_menu;
+    if (!source || !gtk_widget_get_realized(source)) {
+        source = GLOBALS->signalarea;
+    }
+    if (!source) {
+        return;
     }
 
-    gtk_menu_popup_at_pointer(GTK_MENU(menu), NULL);
+    menu = menu_popup_show(source, event, FALSE, 0.0, 0.0, sst_popmenu_items, nmenu_items,
+                           &menu_sst_popup_cache);
+    GLOBALS->sst_signal_popup_menu = menu; /* compatibility with globals copies */
+}
+
+/* Open the hierarchy popup at a point in my_widget coordinates.  Used by the
+ * right-click gesture and the keyboard (Shift+F10/Menu) path. */
+void do_sst_popup_menu_at(GtkWidget *my_widget, double x, double y)
+{
+    GtkWidget *source = my_widget;
+    GtkWidget *menu;
+    int nmenu_items = sizeof(sst_popmenu_items) / sizeof(sst_popmenu_items[0]);
+
+    if (!source || !gtk_widget_get_realized(source)) {
+        source = GLOBALS->signalarea;
+    }
+    if (!source) {
+        return;
+    }
+
+    menu = menu_popup_show(source, NULL, TRUE, x, y, sst_popmenu_items, nmenu_items,
+                           &menu_sst_popup_cache);
+    GLOBALS->sst_signal_popup_menu = menu; /* compatibility with globals copies */
 }
 
 void SetTraceScrollbarRowValue(int row, unsigned location)
@@ -6073,8 +6231,13 @@ void SetTraceScrollbarRowValue(int row, unsigned location)
 }
 
 /*
- * the following is for the eventual migration to GtkMenu from the item factory.
- * all menu features are implemented.
+ * GTK4 menu back end.
+ *
+ * Menus are described by the flat path tables above and rendered with
+ * GMenuModel / GtkPopoverMenuBar.  Every actionable entry is backed by a
+ * GSimpleAction in the "menu" action namespace.  Using actions (rather than
+ * widgets) gives us checked items, sensitivity, keyboard shortcuts and popup
+ * menus with a single source of truth.
  */
 
 struct menu_item_t
@@ -6086,6 +6249,170 @@ struct menu_item_t
     int idx;
     unsigned valid : 1;
 };
+
+static GSimpleAction *menu_actions[WV_MENU_NUMITEMS];
+static GtkWidget *menu_menubar = NULL;
+static GtkWidget *menu_main_window = NULL;
+static GtkShortcutController *menu_shortcut_controller = NULL;
+static GtkWidget *menu_shortcut_window = NULL;
+static GPtrArray *menu_shortcut_list = NULL;
+
+typedef struct
+{
+    GtkShortcut *shortcut;
+    GdkModifierType modifiers;
+    gboolean printable;
+    gboolean installed;
+} MenuShortcut;
+
+typedef struct
+{
+    gtkwave_mlist_t *items;
+    guint index;
+    GtkWidget *widget;
+} MenuActionContext;
+
+static gboolean menu_item_get_active(int index)
+{
+    GVariant *state;
+    gboolean active = FALSE;
+
+    if ((index < 0) || (index >= WV_MENU_NUMITEMS) || !menu_actions[index])
+        return FALSE;
+
+    state = g_action_get_state(G_ACTION(menu_actions[index]));
+    if (state) {
+        active = g_variant_get_boolean(state);
+        g_variant_unref(state);
+    }
+
+    return active;
+}
+
+static void menu_item_set_active(int index, gboolean active)
+{
+    if ((index < 0) || (index >= WV_MENU_NUMITEMS) || !menu_actions[index])
+        return;
+
+    if (g_action_get_state(G_ACTION(menu_actions[index]))) {
+        g_simple_action_set_state(menu_actions[index], g_variant_new_boolean(active));
+    }
+}
+
+static gboolean menu_item_should_be_enabled(int index)
+{
+    if (GLOBALS->loaded_file_type == MISSING_FILE) {
+        switch (index) {
+            /*
+             * Both new-viewer routes are independent of the current capture:
+             * Open New Window launches a fresh process and Open New Tab
+             * creates a fresh context, so either can bootstrap a waveform.
+             */
+            case WV_MENU_FONV:
+            case WV_MENU_FONVT:
+            case WV_MENU_WCLOSE:
+            case WV_MENU_FQY:
+#ifdef MAC_INTEGRATION
+            case WV_MENU_HWM:
+#endif
+            case WV_MENU_HWV:
+                return TRUE;
+
+            default:
+                return FALSE;
+        }
+    }
+
+    if (GLOBALS->socket_xid && (index == WV_MENU_FONVT))
+        return FALSE;
+
+    if ((GLOBALS->loaded_file_type == DUMPLESS_FILE) && (index == WV_MENU_FRW))
+        return FALSE;
+
+#ifdef MAC_INTEGRATION
+    if (index == WV_MENU_FQY)
+        return FALSE;
+#endif
+
+    return TRUE;
+}
+
+static void menu_action_context_free(gpointer data, GClosure *closure)
+{
+    (void)closure;
+    g_free(data);
+}
+
+static void menu_action_activate(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    MenuActionContext *context = user_data;
+    gtkwave_mlist_t *item;
+
+    (void)action;
+    (void)parameter;
+
+    if (!context || !context->items)
+        return;
+
+    item = &context->items[context->index];
+    if (item->callback) {
+        item->callback((gpointer)(intptr_t)item->callback_action,
+                       item->callback_action,
+                       context->widget);
+    }
+}
+
+static GSimpleAction *menu_create_action(gtkwave_mlist_t *items,
+                                         guint index,
+                                         GtkWidget *widget)
+{
+    GSimpleAction *action;
+    MenuActionContext *context;
+    gboolean is_toggle;
+    char *name;
+
+    if (!items || (index >= WV_MENU_NUMITEMS) || !items[index].callback)
+        return NULL;
+
+    is_toggle = !g_strcmp0(items[index].item_type, "<ToggleItem>");
+    name = g_strdup_printf("item-%u", index);
+
+    if (is_toggle) {
+        action = g_simple_action_new_stateful(name, NULL, g_variant_new_boolean(FALSE));
+    } else {
+        action = g_simple_action_new(name, NULL);
+    }
+    g_free(name);
+
+    context = g_new0(MenuActionContext, 1);
+    context->items = items;
+    context->index = index;
+    context->widget = widget;
+
+    g_signal_connect_data(action,
+                          "activate",
+                          G_CALLBACK(menu_action_activate),
+                          context,
+                          menu_action_context_free,
+                          0);
+
+    return action;
+}
+
+static void menu_actions_clear(GSimpleAction **actions, guint n_items)
+{
+    guint i;
+
+    if (!actions)
+        return;
+
+    for (i = 0; i < n_items; i++) {
+        if (actions[i]) {
+            g_object_unref(actions[i]);
+            actions[i] = NULL;
+        }
+    }
+}
 
 static void decompose_path(const char *pathname, int *items, char ***parts)
 {
@@ -6137,121 +6464,25 @@ static void free_decomposed_path(int items, char **parts)
     free_2(parts);
 }
 
-static void alt_menu_install_accelerator(GtkAccelGroup *accel,
-                                         GtkWidget *menuitem,
-                                         const char *accelerator,
-                                         const char *path)
+static void menu_free_tree(struct menu_item_t *node)
 {
-    if (accel && menuitem && path) {
-        int no_map = 0;
-        guint accelerator_key = 0;
-        GdkModifierType accelerator_mods = 0;
-        char full_path[1024];
-        sprintf(full_path, "<main>%s", path);
+    while (node) {
+        struct menu_item_t *next = node->next;
 
-        if (accelerator) {
-            gtk_accelerator_parse(accelerator, &accelerator_key, &accelerator_mods);
+        if (node->child)
+            menu_free_tree(node->child);
 
-#ifdef MAC_INTEGRATION
-            if ((accelerator_mods & GDK_MOD1_MASK) || (!accelerator_mods) ||
-                (accelerator_mods == GDK_SHIFT_MASK)) {
-                no_map = 1; /* ALT not available with GTK menus on OSX? */
-                /* also remove "normal" keys to avoid conflicts with OSX menubar */
-            }
-            if (accelerator_mods & GDK_CONTROL_MASK) {
-                accelerator_mods &= ~GDK_CONTROL_MASK;
-                accelerator_mods |= GDK_META_MASK;
-            }
-#endif
-        }
-
-        if (!no_map) {
-            gtk_accel_map_add_entry(full_path, accelerator_key, accelerator_mods);
-            gtk_widget_set_accel_path(menuitem, full_path, accel);
-        }
+        free_2(node->name);
+        free_2(node);
+        node = next;
     }
 }
 
-static GtkWidget *alt_menu_walk(gtkwave_mlist_t *mi,
-                                GtkWidget **wlist,
-                                struct menu_item_t *lst,
-                                int depth,
-                                GtkAccelGroup *accel)
-{
-    struct menu_item_t *ptr = lst;
-    struct menu_item_t *optr;
-    GtkWidget *menu;
-    GtkWidget *menuitem;
-
-    if (depth) {
-        menu = gtk_menu_new();
-
-        if (accel)
-            gtk_menu_set_accel_group(GTK_MENU(menu), accel);
-    } else {
-        menu = gtk_menu_bar_new();
-    }
-
-    while (ptr) {
-        /*  mi[ptr->idx] is menu item */
-
-        if (!strcmp(mi[ptr->idx].item_type, "<Separator>")) {
-#if defined(MAC_INTEGRATION) || defined(WAVE_GTK3_MENU_SEPARATOR)
-            menuitem = gtk_separator_menu_item_new();
-#else
-            menuitem = gtk_menu_item_new();
-#endif
-        } else {
-            if ((!strcmp(mi[ptr->idx].item_type, "<ToggleItem>")) && !ptr->child) {
-                menuitem = gtk_check_menu_item_new_with_label(ptr->name);
-            } else {
-                menuitem = gtk_menu_item_new_with_label(ptr->name);
-            }
-
-            if (!ptr->child && mi[ptr->idx].callback) {
-                g_signal_connect(menuitem,
-                                 "activate",
-                                 G_CALLBACK(mi[ptr->idx].callback),
-                                 (gpointer)(intptr_t)mi[ptr->idx].callback_action);
-                alt_menu_install_accelerator(accel,
-                                             menuitem,
-                                             mi[ptr->idx].accelerator,
-                                             mi[ptr->idx].path);
-            }
-        }
-
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), menuitem);
-        gtk_widget_show(menuitem);
-
-        if (wlist) {
-            wlist[ptr->idx] = menuitem;
-        }
-
-        if (ptr->child) {
-            gtk_menu_item_set_submenu(GTK_MENU_ITEM(menuitem),
-                                      alt_menu_walk(mi, wlist, ptr->child, depth + 1, accel));
-        }
-
-        optr = ptr;
-        ptr = ptr->next;
-
-        free_2(optr->name);
-        free_2(optr);
-    }
-
-    return (menu);
-}
-
-GtkWidget *alt_menu(gtkwave_mlist_t *mi,
-                    int nmenu_items,
-                    GtkWidget **wlist,
-                    GtkAccelGroup *accel,
-                    gboolean is_menubar)
+static struct menu_item_t *menu_build_tree(gtkwave_mlist_t *mi, int nmenu_items)
 {
     int i, j;
     struct menu_item_t *mtree = calloc_2(1, sizeof(struct menu_item_t));
-    struct menu_item_t *n, *n2 = NULL, *n3;
-    GtkWidget *menubar;
+    struct menu_item_t *n, *n2, *n3;
 
     for (i = 0; i < nmenu_items; i++) {
         char **parts;
@@ -6260,9 +6491,10 @@ GtkWidget *alt_menu(gtkwave_mlist_t *mi,
         decompose_path(mi[i].path, &items, &parts);
 
         n = mtree;
+        n2 = NULL;
         for (j = 0; j < items; j++) {
             assert(n != NULL); /* scan-build */
-            if (n->name && (j != (items - 1))) /* 2nd comparison is to let separators through */
+            if (n->name && (j != (items - 1))) /* 2nd comparison lets separators through */
             {
                 n2 = n;
                 while (n2) {
@@ -6304,142 +6536,420 @@ GtkWidget *alt_menu(gtkwave_mlist_t *mi,
         free_decomposed_path(items, parts);
     }
 
-    menubar = alt_menu_walk(mi, wlist, mtree, is_menubar ? 0 : 1, accel); /* returns a menubar */
-
-    return (menubar);
+    return mtree;
 }
 
-GtkWidget *alt_menu_top(GtkWidget *window)
+static void menu_flush_section(GMenu *menu, GMenu **section)
 {
-    gtkwave_mlist_t *mi = menu_items;
-    int nmenu_items = sizeof(menu_items) / sizeof(menu_items[0]);
-    GtkWidget *menubar;
-    GtkAccelGroup *global_accel = gtk_accel_group_new();
+    if (g_menu_model_get_n_items(G_MENU_MODEL(*section)) > 0) {
+        g_menu_append_section(menu, NULL, G_MENU_MODEL(*section));
+    }
+
+    g_object_unref(*section);
+    *section = g_menu_new();
+}
+
+static GMenuItem *menu_create_model_item(gtkwave_mlist_t *mi,
+                                         int index,
+                                         const char *label,
+                                         const char *action_namespace,
+                                         GSimpleAction **actions)
+{
+    GMenuItem *item;
+    char *detailed_action;
+
+    (void)actions;
+
+    detailed_action = g_strdup_printf("%s.item-%d", action_namespace, index);
+    item = g_menu_item_new(label, detailed_action);
+    g_free(detailed_action);
+
+    if (mi[index].accelerator) {
+        g_menu_item_set_attribute(item, "accel", "s", mi[index].accelerator);
+    }
+
+    return item;
+}
+
+static GMenu *menu_model_from_list(gtkwave_mlist_t *mi,
+                                   struct menu_item_t *lst,
+                                   GSimpleAction **actions,
+                                   const char *action_namespace,
+                                   gboolean top_level,
+                                   gboolean use_sections)
+{
+    struct menu_item_t *ptr;
+    GMenu *menu = g_menu_new();
+    GMenu *section = use_sections ? g_menu_new() : NULL;
+
+    for (ptr = lst; ptr; ptr = ptr->next) {
+        GMenu *target;
+
+        if (!ptr->name)
+            continue;
+
+        if (!strcmp(ptr->name, "<separator>")) {
+            if (use_sections)
+                menu_flush_section(menu, &section);
+            continue;
+        }
+
+        target = use_sections ? section : menu;
+
+        if (ptr->child) {
+            GMenu *submenu =
+                menu_model_from_list(mi, ptr->child, actions, action_namespace, FALSE, TRUE);
+
+            g_menu_append_submenu(target, ptr->name, G_MENU_MODEL(submenu));
+            g_object_unref(submenu);
+        } else if (ptr->valid) {
+            GMenuItem *item =
+                menu_create_model_item(mi, ptr->idx, ptr->name, action_namespace, actions);
+
+            g_menu_append_item(target, item);
+            g_object_unref(item);
+        }
+    }
+
+    if (use_sections) {
+        menu_flush_section(menu, &section);
+        g_clear_object(&section);
+    }
+
+    (void)top_level;
+
+    return menu;
+}
+
+static GMenu *menu_model_from_items(gtkwave_mlist_t *mi,
+                                    int nmenu_items,
+                                    GSimpleAction **actions,
+                                    const char *action_namespace,
+                                    gboolean use_sections)
+{
+    struct menu_item_t *tree;
+    GMenu *model;
+
+    tree = menu_build_tree(mi, nmenu_items);
+    model = menu_model_from_list(mi, tree, actions, action_namespace, TRUE, use_sections);
+    menu_free_tree(tree);
+
+    return model;
+}
+
+static void menu_shortcut_free(gpointer data)
+{
+    MenuShortcut *shortcut = data;
+
+    if (shortcut) {
+        g_object_unref(shortcut->shortcut);
+        g_free(shortcut);
+    }
+}
+
+static gboolean menu_focus_is_text_entry(void)
+{
+    GtkWidget *focus;
+
+    if (!menu_shortcut_window || !GTK_IS_WINDOW(menu_shortcut_window))
+        return FALSE;
+
+    focus = gtk_window_get_focus(GTK_WINDOW(menu_shortcut_window));
+    if (!focus)
+        return FALSE;
+
+    return GTK_IS_EDITABLE(focus) || GTK_IS_TEXT_VIEW(focus);
+}
+
+/*
+ * Plain-letter accelerators (L, H, T, ...) must not steal keystrokes from
+ * text widgets.  GTK normally lets the focused widget consume the event
+ * first, but removing these shortcuts while an entry has focus makes that
+ * guarantee explicit and works with input methods as well.
+ */
+static void menu_update_printable_shortcuts(void)
+{
+    gboolean editing;
+    guint i;
+
+    if (!menu_shortcut_controller || !menu_shortcut_list)
+        return;
+
+    editing = menu_focus_is_text_entry();
+
+    for (i = 0; i < menu_shortcut_list->len; i++) {
+        MenuShortcut *shortcut = g_ptr_array_index(menu_shortcut_list, i);
+
+        if (!shortcut->printable)
+            continue;
+
+        if (editing && shortcut->installed) {
+            gtk_shortcut_controller_remove_shortcut(menu_shortcut_controller,
+                                                    shortcut->shortcut);
+            shortcut->installed = FALSE;
+        } else if (!editing && !shortcut->installed) {
+            gtk_shortcut_controller_add_shortcut(menu_shortcut_controller,
+                                                 g_object_ref(shortcut->shortcut));
+            shortcut->installed = TRUE;
+        }
+    }
+}
+
+static void menu_focus_changed(GtkWindow *window, GParamSpec *pspec, gpointer user_data)
+{
+    (void)window;
+    (void)pspec;
+    (void)user_data;
+
+    menu_update_printable_shortcuts();
+}
+
+static void menu_add_shortcut(guint index)
+{
+    guint accelerator_key = 0;
+    GdkModifierType accelerator_mods = 0;
+    GtkShortcutTrigger *trigger;
+    GtkShortcutAction *action;
+    GtkShortcut *shortcut;
+    MenuShortcut *record;
+    gunichar character;
+    char *detailed_action;
+
+    if (!menu_shortcut_controller || !menu_items[index].accelerator)
+        return;
+
+    if (!gtk_accelerator_parse(menu_items[index].accelerator,
+                               &accelerator_key,
+                               &accelerator_mods) ||
+        !accelerator_key)
+        return;
+
+#ifdef MAC_INTEGRATION
+    if (accelerator_mods & GDK_CONTROL_MASK) {
+        accelerator_mods &= ~GDK_CONTROL_MASK;
+        accelerator_mods |= GDK_META_MASK;
+    }
+#endif
+
+    detailed_action = g_strdup_printf("menu.item-%u", index);
+    trigger = gtk_keyval_trigger_new(accelerator_key, accelerator_mods);
+    action = gtk_named_action_new(detailed_action);
+    shortcut = gtk_shortcut_new(trigger, action);
+    g_object_ref_sink(shortcut);
+
+    record = g_new0(MenuShortcut, 1);
+    record->shortcut = shortcut;
+    record->modifiers = accelerator_mods;
+    character = gdk_keyval_to_unicode(accelerator_key);
+    record->printable = (accelerator_mods == 0) && character && g_unichar_isprint(character);
+    record->installed = TRUE;
+
+    gtk_shortcut_controller_add_shortcut(menu_shortcut_controller, g_object_ref(shortcut));
+    g_ptr_array_add(menu_shortcut_list, record);
+
+    g_free(detailed_action);
+}
+
+static void menu_refresh_shortcuts(void)
+{
+    guint i;
+
+    if (!menu_shortcut_controller)
+        return;
+
+    if (!menu_shortcut_list)
+        menu_shortcut_list = g_ptr_array_new_with_free_func(menu_shortcut_free);
+
+    for (i = 0; i < menu_shortcut_list->len; i++) {
+        MenuShortcut *shortcut = g_ptr_array_index(menu_shortcut_list, i);
+
+        if (shortcut->installed) {
+            gtk_shortcut_controller_remove_shortcut(menu_shortcut_controller,
+                                                    shortcut->shortcut);
+            shortcut->installed = FALSE;
+        }
+    }
+    g_ptr_array_set_size(menu_shortcut_list, 0);
+
+    for (i = 0; i < WV_MENU_NUMITEMS; i++) {
+        menu_add_shortcut(i);
+    }
+
+    menu_update_printable_shortcuts();
+}
+
+static void menu_refresh_models(void)
+{
+    GMenu *model;
+
+    if (!menu_menubar)
+        return;
+
+    model = menu_model_from_items(menu_items,
+                                  sizeof(menu_items) / sizeof(menu_items[0]),
+                                  menu_actions,
+                                  "menu",
+                                  FALSE);
+    gtk_popover_menu_bar_set_menu_model(GTK_POPOVER_MENU_BAR(menu_menubar),
+                                        G_MENU_MODEL(model));
+    g_object_unref(model);
+}
+
+static void menu_refresh_accelerators(void)
+{
+    menu_refresh_models();
+    menu_refresh_shortcuts();
+}
+
+static void menu_apply_action_sensitivity(void)
+{
     int i;
-    GtkWidget *mw;
 
-    menu_wlist = calloc(nmenu_items, sizeof(GtkWidget *)); /* calloc, not calloc_2() */
-
-    menubar = alt_menu(mi, nmenu_items, menu_wlist, global_accel, TRUE);
-
-    GLOBALS->regexp_string_menu_c_1 = calloc_2(1, 129);
-
-    if (GLOBALS->loaded_file_type == MISSING_FILE) {
-        for (i = 0; i < nmenu_items; i++) {
-            switch (i) {
-                case WV_MENU_FONVT:
-                case WV_MENU_WCLOSE:
-                case WV_MENU_FQY:
-#ifdef MAC_INTEGRATION
-                case WV_MENU_HWM:
-#endif
-                case WV_MENU_HWV:
-                    break;
-
-                default:
-                    mw = menu_wlist[i];
-                    if (mw) {
-#ifdef MAC_INTEGRATION
-                        if (menu_items[i].callback)
-#endif
-                        {
-                            gtk_widget_set_sensitive(mw, FALSE);
-                        }
-                    }
-                    break;
-            }
-        }
-
-#ifdef WAVE_USE_MENU_BLACKOUTS
-        for (i = 0; i < (sizeof(menu_blackouts) / sizeof(char *)); i++) {
-            mw = menu_wlist[i];
-            if (mw) {
-                gtk_widget_set_sensitive(mw, FALSE);
-            }
-        }
-#endif
-    }
-
-    if (GLOBALS->socket_xid) {
-        gtk_widget_destroy(menu_wlist[WV_MENU_FONVT]);
-        menu_wlist[WV_MENU_FONVT] = NULL;
-    }
-
-    if (GLOBALS->loaded_file_type == DUMPLESS_FILE) {
-        gtk_widget_destroy(menu_wlist[WV_MENU_FRW]);
-        menu_wlist[WV_MENU_FRW] = NULL;
-    }
-
-    gtk_window_add_accel_group(GTK_WINDOW(window), global_accel);
-
-#ifdef MAC_INTEGRATION
-    gtk_widget_hide(menu_wlist[WV_MENU_FQY]);
-#endif
-
-    set_menu_toggles();
-
-    return (menubar);
-}
-
-#ifdef MAC_INTEGRATION
-static void osx_menu_set_sensitive_all(gboolean tr)
-{
-    GtkWidget *mw;
-    int nmenu_items = sizeof(menu_items) / sizeof(menu_items[0]);
-
-    for (int i = 0; i < nmenu_items; i++) {
-        mw = menu_wlist[i];
-        if (mw) {
-            if (menu_items[i].callback) {
-                gtk_widget_set_sensitive(mw, tr);
-            }
+    for (i = 0; i < WV_MENU_NUMITEMS; i++) {
+        if (menu_actions[i]) {
+            g_simple_action_set_enabled(menu_actions[i], menu_item_should_be_enabled(i));
         }
     }
 }
 
 /*
- * Since menu in OSX is outside of the main window
- * Users can still interact with it even a modal
- * dialog is popped up
+ * Generic menu construction helper, retained for the main menu and both
+ * context popups.  The historical wlist/accel arguments are unused in GTK4:
+ * callers should use actions and the returned widget's action group instead.
+ */
+GtkWidget *alt_menu(gtkwave_mlist_t *mi,
+                    int nmenu_items,
+                    GtkWidget **wlist,
+                    gpointer accel,
+                    gboolean is_menubar)
+{
+    GSimpleAction **actions;
+    GSimpleActionGroup *group;
+    GMenu *model;
+    GtkWidget *widget;
+    const char *action_namespace = is_menubar ? "menu" : "context";
+    int i;
+
+    (void)wlist;
+    (void)accel;
+
+    actions = g_new0(GSimpleAction *, nmenu_items);
+    group = g_simple_action_group_new();
+
+    for (i = 0; i < nmenu_items; i++) {
+        actions[i] = menu_create_action(mi, i, NULL);
+        if (actions[i]) {
+            g_action_map_add_action(G_ACTION_MAP(group), G_ACTION(actions[i]));
+        }
+    }
+
+    model = menu_model_from_items(mi, nmenu_items, actions, action_namespace, !is_menubar);
+    if (is_menubar) {
+        widget = gtk_popover_menu_bar_new_from_model(G_MENU_MODEL(model));
+    } else {
+        widget = gtk_popover_menu_new_from_model(G_MENU_MODEL(model));
+    }
+    g_object_unref(model);
+
+    gtk_widget_insert_action_group(widget, action_namespace, G_ACTION_GROUP(group));
+    g_object_unref(group);
+    g_free(actions);
+
+    return widget;
+}
+
+GtkWidget *alt_menu_top(GtkWidget *window)
+{
+    int nmenu_items = sizeof(menu_items) / sizeof(menu_items[0]);
+    GSimpleActionGroup *group;
+    GMenu *model;
+    int i;
+
+    if (menu_shortcut_controller) {
+        if (menu_shortcut_window) {
+            g_signal_handlers_disconnect_by_func(menu_shortcut_window,
+                                                 menu_focus_changed,
+                                                 NULL);
+            gtk_widget_remove_controller(menu_shortcut_window,
+                                         GTK_EVENT_CONTROLLER(menu_shortcut_controller));
+        }
+        menu_shortcut_controller = NULL;
+        menu_shortcut_window = NULL;
+    }
+    if (menu_shortcut_list) {
+        g_ptr_array_set_size(menu_shortcut_list, 0);
+    }
+
+    menu_actions_clear(menu_actions, WV_MENU_NUMITEMS);
+    group = g_simple_action_group_new();
+    menu_main_window = window;
+
+    for (i = 0; i < nmenu_items; i++) {
+        menu_actions[i] = menu_create_action(menu_items, i, window);
+        if (menu_actions[i]) {
+            g_action_map_add_action(G_ACTION_MAP(group), G_ACTION(menu_actions[i]));
+        }
+    }
+
+    model = menu_model_from_items(menu_items, nmenu_items, menu_actions, "menu", FALSE);
+    menu_menubar = gtk_popover_menu_bar_new_from_model(G_MENU_MODEL(model));
+    g_object_unref(model);
+
+    gtk_widget_insert_action_group(menu_menubar, "menu", G_ACTION_GROUP(group));
+    gtk_widget_insert_action_group(window, "menu", G_ACTION_GROUP(group));
+    g_object_unref(group);
+
+    menu_shortcut_controller = GTK_SHORTCUT_CONTROLLER(gtk_shortcut_controller_new());
+    gtk_shortcut_controller_set_scope(menu_shortcut_controller, GTK_SHORTCUT_SCOPE_MANAGED);
+    gtk_widget_add_controller(window, GTK_EVENT_CONTROLLER(menu_shortcut_controller));
+    menu_shortcut_window = window;
+    g_signal_connect(window,
+                     "notify::focus-widget",
+                     G_CALLBACK(menu_focus_changed),
+                     NULL);
+    menu_refresh_shortcuts();
+
+    GLOBALS->regexp_string_menu_c_1 = calloc_2(1, 129);
+
+    menu_apply_action_sensitivity();
+    set_menu_toggles();
+
+    return menu_menubar;
+}
+
+#ifdef MAC_INTEGRATION
+static void osx_menu_set_sensitive_all(gboolean tr)
+{
+    int i;
+
+    for (i = 0; i < WV_MENU_NUMITEMS; i++) {
+        if (menu_actions[i]) {
+            g_simple_action_set_enabled(menu_actions[i], tr);
+        }
+    }
+}
+
+/*
+ * Since the menu on OSX is outside of the main window, users can still
+ * interact with it while a modal dialog is up.
  */
 void osx_menu_sensitivity(gboolean tr)
 {
     if (tr == FALSE) {
-        // Disabling requires no additional logic
         osx_menu_set_sensitive_all(FALSE);
     } else {
-        if (GLOBALS->loaded_file_type != MISSING_FILE) {
-            osx_menu_set_sensitive_all(TRUE);
-        } else {
-            GtkWidget *mw;
-            int nmenu_items = sizeof(menu_items) / sizeof(menu_items[0]);
-
-            for (int i = 0; i < nmenu_items; i++) {
-                switch (i) {
-                    case WV_MENU_FONVT:
-                    case WV_MENU_WCLOSE:
-                    case WV_MENU_FQY:
-                    case WV_MENU_HWM:
-                    case WV_MENU_HWV:
-                        mw = menu_wlist[i];
-                        if (mw) {
-                            if (menu_items[i].callback) {
-                                gtk_widget_set_sensitive(mw, TRUE);
-                            }
-                        }
-                        break;
-                    default:
-                        break;
-                }
-            }
-        }
+        menu_apply_action_sensitivity();
     }
 }
 #endif
 
 void wave_gtk_grab_add(GtkWidget *w)
 {
-    gtk_grab_add(w);
+    if (GTK_IS_WINDOW(w)) {
+        gtk_window_set_modal(GTK_WINDOW(w), TRUE);
+    } else if (GTK_IS_WIDGET(w)) {
+        gtk_widget_grab_focus(w);
+    }
 
 #ifdef MAC_INTEGRATION
     osx_menu_sensitivity(FALSE);
@@ -6448,7 +6958,9 @@ void wave_gtk_grab_add(GtkWidget *w)
 
 void wave_gtk_grab_remove(GtkWidget *w)
 {
-    gtk_grab_remove(w);
+    if (GTK_IS_WINDOW(w)) {
+        gtk_window_set_modal(GTK_WINDOW(w), FALSE);
+    }
 
 #ifdef MAC_INTEGRATION
     osx_menu_sensitivity(TRUE);

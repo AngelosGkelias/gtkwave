@@ -9,7 +9,7 @@
 #include <config.h>
 #include "globals.h"
 #include <gtk/gtk.h>
-#include <gdk/gdkkeysyms.h>
+#include <adwaita.h>
 #include <string.h>
 #include <ctype.h>
 #include "gtk23compat.h"
@@ -453,7 +453,6 @@ void select_tree_node(char *name)
             char *namecache = g_alloca(namlen + 1);
             char *name_end = name + namlen - 1;
             char *zap = name;
-            int depth = 1;
 
             strcpy(namecache, name);
             for (;;) {
@@ -490,7 +489,6 @@ void select_tree_node(char *name)
 
                         return;
                     } else {
-                        depth++;
                         GtkTreePath *path = gtk_tree_model_get_path(model, &iter);
                         XXX_create_sst_nodes_if_necessary(model, &iter, path);
                         gtk_tree_path_down(path);
@@ -596,76 +594,77 @@ static void XXX_unselect_row_callback(GtkTreeModel *model, GtkTreePath *path)
     fill_sig_store();
 }
 
-/* Signal callback for the filter widget.
-   This catch the return key to update the signal area.  */
-static gboolean filter_edit_cb(GtkWidget *widget, GdkEventKey *ev, gpointer *data)
+/* Apply the current signal filter text and rebuild the signal area.  */
+static void filter_apply(GtkWidget *widget)
 {
-    (void)data;
+    const char *t;
 
-    /* Maybe this test is too strong ?  */
-    if (ev->keyval == GDK_KEY_Return) {
-        const char *t;
+    /* Get the filter string, save it and change the store.  */
+    if (GLOBALS->filter_str_treesearch_gtk2_c_1) {
+        free_2((char *)GLOBALS->filter_str_treesearch_gtk2_c_1);
+        GLOBALS->filter_str_treesearch_gtk2_c_1 = NULL;
+    }
+    t = gtk_editable_get_text(GTK_EDITABLE(widget));
+    if (t == NULL || *t == 0)
+        GLOBALS->filter_str_treesearch_gtk2_c_1 = NULL;
+    else {
+        int i;
 
-        /* Get the filter string, save it and change the store.  */
-        if (GLOBALS->filter_str_treesearch_gtk2_c_1) {
-            free_2((char *)GLOBALS->filter_str_treesearch_gtk2_c_1);
-            GLOBALS->filter_str_treesearch_gtk2_c_1 = NULL;
-        }
-        t = gtk_entry_get_text(GTK_ENTRY(widget));
-        if (t == NULL || *t == 0)
-            GLOBALS->filter_str_treesearch_gtk2_c_1 = NULL;
-        else {
-            int i;
+        GLOBALS->filter_str_treesearch_gtk2_c_1 = malloc_2(strlen(t) + 1);
+        strcpy(GLOBALS->filter_str_treesearch_gtk2_c_1, t);
 
-            GLOBALS->filter_str_treesearch_gtk2_c_1 = malloc_2(strlen(t) + 1);
-            strcpy(GLOBALS->filter_str_treesearch_gtk2_c_1, t);
+        GLOBALS->filter_typ_treesearch_gtk2_c_1 = GW_VAR_DIR_UNSPECIFIED;
+        GLOBALS->filter_typ_polarity_treesearch_gtk2_c_1 = 0;
+        GLOBALS->filter_matlen_treesearch_gtk2_c_1 = 0;
+        GLOBALS->filter_noregex_treesearch_gtk2_c_1 = 0;
 
-            GLOBALS->filter_typ_treesearch_gtk2_c_1 = GW_VAR_DIR_UNSPECIFIED;
-            GLOBALS->filter_typ_polarity_treesearch_gtk2_c_1 = 0;
-            GLOBALS->filter_matlen_treesearch_gtk2_c_1 = 0;
-            GLOBALS->filter_noregex_treesearch_gtk2_c_1 = 0;
-
-            if (GLOBALS->filter_str_treesearch_gtk2_c_1[0] == '+') {
-                for (i = 0; i <= GW_VAR_DIR_MAX; i++) {
-                    int tlen = strlen(gw_var_dir_to_string(i));
-                    if (!strncasecmp(gw_var_dir_to_string(i),
-                                     GLOBALS->filter_str_treesearch_gtk2_c_1 + 1,
-                                     tlen)) {
-                        if (GLOBALS->filter_str_treesearch_gtk2_c_1[tlen + 1] == '+') {
-                            GLOBALS->filter_matlen_treesearch_gtk2_c_1 = tlen + 2;
-                            GLOBALS->filter_typ_treesearch_gtk2_c_1 = i;
-                            if (GLOBALS->filter_str_treesearch_gtk2_c_1[tlen + 2] == 0) {
-                                GLOBALS->filter_noregex_treesearch_gtk2_c_1 = 1;
-                            }
-                        }
-                    }
-                }
-            } else if (GLOBALS->filter_str_treesearch_gtk2_c_1[0] == '-') {
-                for (i = 0; i <= GW_VAR_DIR_MAX; i++) {
-                    int tlen = strlen(gw_var_dir_to_string(i));
-                    if (!strncasecmp(gw_var_dir_to_string(i),
-                                     GLOBALS->filter_str_treesearch_gtk2_c_1 + 1,
-                                     tlen)) {
-                        if (GLOBALS->filter_str_treesearch_gtk2_c_1[tlen + 1] == '-') {
-                            GLOBALS->filter_matlen_treesearch_gtk2_c_1 = tlen + 2;
-                            GLOBALS->filter_typ_treesearch_gtk2_c_1 = i;
-                            GLOBALS->filter_typ_polarity_treesearch_gtk2_c_1 =
-                                1; /* invert via XOR with 1 */
-                            if (GLOBALS->filter_str_treesearch_gtk2_c_1[tlen + 2] == 0) {
-                                GLOBALS->filter_noregex_treesearch_gtk2_c_1 = 1;
-                            }
+        if (GLOBALS->filter_str_treesearch_gtk2_c_1[0] == '+') {
+            for (i = 0; i <= GW_VAR_DIR_MAX; i++) {
+                int tlen = strlen(gw_var_dir_to_string(i));
+                if (!strncasecmp(gw_var_dir_to_string(i),
+                                 GLOBALS->filter_str_treesearch_gtk2_c_1 + 1,
+                                 tlen)) {
+                    if (GLOBALS->filter_str_treesearch_gtk2_c_1[tlen + 1] == '+') {
+                        GLOBALS->filter_matlen_treesearch_gtk2_c_1 = tlen + 2;
+                        GLOBALS->filter_typ_treesearch_gtk2_c_1 = i;
+                        if (GLOBALS->filter_str_treesearch_gtk2_c_1[tlen + 2] == 0) {
+                            GLOBALS->filter_noregex_treesearch_gtk2_c_1 = 1;
                         }
                     }
                 }
             }
-
-            wave_regex_compile(GLOBALS->filter_str_treesearch_gtk2_c_1 +
-                                   GLOBALS->filter_matlen_treesearch_gtk2_c_1,
-                               WAVE_REGEX_TREE);
+        } else if (GLOBALS->filter_str_treesearch_gtk2_c_1[0] == '-') {
+            for (i = 0; i <= GW_VAR_DIR_MAX; i++) {
+                int tlen = strlen(gw_var_dir_to_string(i));
+                if (!strncasecmp(gw_var_dir_to_string(i),
+                                 GLOBALS->filter_str_treesearch_gtk2_c_1 + 1,
+                                 tlen)) {
+                    if (GLOBALS->filter_str_treesearch_gtk2_c_1[tlen + 1] == '-') {
+                        GLOBALS->filter_matlen_treesearch_gtk2_c_1 = tlen + 2;
+                        GLOBALS->filter_typ_treesearch_gtk2_c_1 = i;
+                        GLOBALS->filter_typ_polarity_treesearch_gtk2_c_1 =
+                            1; /* invert via XOR with 1 */
+                        if (GLOBALS->filter_str_treesearch_gtk2_c_1[tlen + 2] == 0) {
+                            GLOBALS->filter_noregex_treesearch_gtk2_c_1 = 1;
+                        }
+                    }
+                }
+            }
         }
-        fill_sig_store();
+
+        wave_regex_compile(GLOBALS->filter_str_treesearch_gtk2_c_1 +
+                               GLOBALS->filter_matlen_treesearch_gtk2_c_1,
+                           WAVE_REGEX_TREE);
     }
-    return FALSE;
+    fill_sig_store();
+}
+
+/* Signal callback for the filter widget: Return applies the filter.  */
+static void filter_activate_cb(GtkWidget *widget, gpointer data)
+{
+    (void)data;
+
+    filter_apply(widget);
 }
 
 static gboolean XXX_view_selection_func(GtkTreeSelection *selection,
@@ -769,8 +768,8 @@ static void XXX_tree_expand_callback(GtkTreeView *tree_view,
 #ifdef WAVE_ALLOW_QUARTZ_FLUSH_WORKAROUND
 #ifdef MAC_INTEGRATION
     /* workaround for ctree not rendering properly in OSX */
-    gtk_widget_hide(GTK_WIDGET(GLOBALS->treeview_main));
-    gtk_widget_show(GTK_WIDGET(GLOBALS->treeview_main));
+    gtk_widget_set_visible(GTK_WIDGET(GLOBALS->treeview_main), FALSE);
+    gtk_widget_set_visible(GTK_WIDGET(GLOBALS->treeview_main), TRUE);
 #endif
 #endif
 }
@@ -792,22 +791,10 @@ static void XXX_tree_collapse_callback(GtkTreeView *tree_view,
 #ifdef WAVE_ALLOW_QUARTZ_FLUSH_WORKAROUND
 #ifdef MAC_INTEGRATION
     /* workaround for ctree not rendering properly in OSX */
-    gtk_widget_hide(GTK_WIDGET(GLOBALS->treeview_main));
-    gtk_widget_show(GTK_WIDGET(GLOBALS->treeview_main));
+    gtk_widget_set_visible(GTK_WIDGET(GLOBALS->treeview_main), FALSE);
+    gtk_widget_set_visible(GTK_WIDGET(GLOBALS->treeview_main), TRUE);
 #endif
 #endif
-}
-
-/*
- * for dynamic updates, simply fake the return key to the function above
- */
-static void press_callback(GtkWidget *widget, gpointer *data)
-{
-    GdkEventKey ev;
-
-    ev.keyval = GDK_KEY_Return;
-
-    filter_edit_cb(widget, &ev, data);
 }
 
 /*
@@ -1121,34 +1108,179 @@ static gboolean view_selection_func(GtkTreeSelection *selection,
 
 /**********************************************************************/
 
-static gint button_press_event_std(GtkWidget *widget, GdkEventButton *event)
+/* Double click (or Enter) on a signal in the SST signal list performs the
+ * configured default action.  GTK4 delivers this through row-activated.  */
+static void signal_row_activated_cb(GtkTreeView *tree_view,
+                                    GtkTreePath *path,
+                                    GtkTreeViewColumn *column,
+                                    gpointer user_data)
 {
-    (void)widget;
+    (void)tree_view;
+    (void)path;
+    (void)column;
+    (void)user_data;
 
-    if (event->type == GDK_2BUTTON_PRESS) {
-        if (GLOBALS->selected_hierarchy_name && GLOBALS->selected_sig_name) {
-            char *sstr = g_alloca(strlen(GLOBALS->selected_hierarchy_name) +
-                                  strlen(GLOBALS->selected_sig_name) + 1);
-            strcpy(sstr, GLOBALS->selected_hierarchy_name);
-            strcat(sstr, GLOBALS->selected_sig_name);
-
-            action_callback(GLOBALS->sst_dbl_action_type);
-        }
+    if (GLOBALS->selected_hierarchy_name && GLOBALS->selected_sig_name) {
+        action_callback(GLOBALS->sst_dbl_action_type);
     }
-
-    return (FALSE);
 }
 
-static gint hier_top_button_press_event_std(GtkWidget *widget, GdkEventButton *event)
+/* Select the hierarchy row under a pointer position.  GTK's own treeview
+ * gesture does this for secondary clicks too, but our controller can run
+ * before it; doing it here ensures a right click on a different row acts on
+ * that row and updates the signal list in the same event. */
+static void hierarchy_select_row_at(GtkTreeView *tree_view, double x, double y)
 {
-    if ((event->button == 3) && (event->type == GDK_BUTTON_PRESS)) {
-        if (GLOBALS->sst_sig_root_treesearch_gtk2_c_1) {
-            do_sst_popup_menu(widget, event);
-            return (TRUE);
-        }
+    GtkTreePath *path = NULL;
+    GtkTreeSelection *selection;
+    int bin_x, bin_y;
+
+    gtk_tree_view_convert_widget_to_bin_window_coords(tree_view,
+                                                      (int)x,
+                                                      (int)y,
+                                                      &bin_x,
+                                                      &bin_y);
+
+    if (!gtk_tree_view_get_path_at_pos(tree_view, bin_x, bin_y, &path, NULL, NULL, NULL)) {
+        return;
     }
 
-    return (FALSE);
+    selection = gtk_tree_view_get_selection(tree_view);
+    if (!gtk_tree_selection_path_is_selected(selection, path)) {
+        gtk_tree_view_set_cursor(tree_view, path, NULL, FALSE);
+    }
+
+    gtk_tree_path_free(path);
+}
+
+/* Right click in the hierarchy opens the SST context menu.  The popover is
+ * presented from an idle callback so a re-entrant popup present cannot run
+ * inside the GtkGestureClick::pressed emission; the row selection and signal
+ * list refresh still happen synchronously. */
+struct hierarchy_popup_ctx
+{
+    GtkWidget *widget;
+    double x;
+    double y;
+};
+
+static void hierarchy_popup_ctx_free(gpointer data)
+{
+    struct hierarchy_popup_ctx *ctx = data;
+
+    g_object_unref(ctx->widget);
+    g_free(ctx);
+}
+
+static gboolean hierarchy_popup_idle(gpointer data)
+{
+    struct hierarchy_popup_ctx *ctx = data;
+
+    if (ctx->widget && GLOBALS->sst_sig_root_treesearch_gtk2_c_1) {
+        do_sst_popup_menu_at(ctx->widget, ctx->x, ctx->y);
+    }
+
+    return G_SOURCE_REMOVE;
+}
+
+static void hierarchy_open_popup_at(GtkWidget *widget, double x, double y)
+{
+    struct hierarchy_popup_ctx *ctx = g_new0(struct hierarchy_popup_ctx, 1);
+
+    ctx->widget = g_object_ref(widget);
+    ctx->x = x;
+    ctx->y = y;
+    g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,
+                    hierarchy_popup_idle,
+                    ctx,
+                    hierarchy_popup_ctx_free);
+}
+
+static void hierarchy_right_click_cb(GtkGestureClick *gesture,
+                                     gint n_press,
+                                     gdouble x,
+                                     gdouble y,
+                                     gpointer user_data)
+{
+    (void)n_press;
+
+    if (gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture)) !=
+        GDK_BUTTON_SECONDARY) {
+        return;
+    }
+
+    hierarchy_select_row_at(GTK_TREE_VIEW(user_data), x, y);
+
+    if (GLOBALS->sst_sig_root_treesearch_gtk2_c_1) {
+        hierarchy_open_popup_at(GTK_WIDGET(user_data), x, y);
+        gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+    }
+}
+
+/* Shift+F10 / Menu opens the same hierarchy popup at the selected row.  The
+ * popover handles Escape to dismiss itself.  This is a managed shortcut
+ * controller: managed shortcuts are evaluated by the window's capture-phase
+ * shortcut manager, before GtkTreeView's own key controller can consume F10 or
+ * start its type-ahead popover.  The callback returns FALSE when the treeview
+ * does not have focus, so the shortcut only acts on the hierarchy. */
+static gboolean hierarchy_shortcut_activate(GtkWidget *widget,
+                                            GVariant *args,
+                                            gpointer user_data)
+{
+    GtkTreeView *tree_view = GTK_TREE_VIEW(user_data);
+    GtkTreeSelection *selection;
+    GtkTreeModel *model;
+    GtkTreeIter iter;
+    GtkTreePath *path;
+    GdkRectangle rect;
+
+    (void)widget;
+    (void)args;
+
+    if (!gtk_widget_has_focus(GTK_WIDGET(tree_view))) {
+        return FALSE;
+    }
+
+    selection = gtk_tree_view_get_selection(tree_view);
+    if (!gtk_tree_selection_get_selected(selection, &model, &iter)) {
+        return FALSE;
+    }
+
+    path = gtk_tree_model_get_path(model, &iter);
+    gtk_tree_view_get_background_area(tree_view, path, NULL, &rect);
+    gtk_tree_path_free(path);
+    gtk_tree_view_convert_bin_window_to_widget_coords(tree_view, rect.x, rect.y, &rect.x, &rect.y);
+
+    hierarchy_open_popup_at(GTK_WIDGET(tree_view), rect.x + 16, rect.y + rect.height);
+
+    return TRUE;
+}
+
+static void hierarchy_add_shortcuts(GtkWidget *tree_view)
+{
+    GtkEventController *controller = gtk_shortcut_controller_new();
+    GtkShortcut *shortcut;
+
+    gtk_shortcut_controller_set_scope(GTK_SHORTCUT_CONTROLLER(controller),
+                                      GTK_SHORTCUT_SCOPE_MANAGED);
+    gtk_event_controller_set_propagation_phase(controller, GTK_PHASE_CAPTURE);
+
+    shortcut = gtk_shortcut_new(
+        gtk_keyval_trigger_new(GDK_KEY_F10, GDK_SHIFT_MASK),
+        gtk_callback_action_new(hierarchy_shortcut_activate, tree_view, NULL));
+    gtk_shortcut_controller_add_shortcut(GTK_SHORTCUT_CONTROLLER(controller),
+                                         g_object_ref_sink(shortcut));
+    g_object_unref(shortcut);
+
+    shortcut = gtk_shortcut_new(gtk_keyval_trigger_new(GDK_KEY_Menu, 0),
+                                gtk_callback_action_new(hierarchy_shortcut_activate,
+                                                        tree_view,
+                                                        NULL));
+    gtk_shortcut_controller_add_shortcut(GTK_SHORTCUT_CONTROLLER(controller),
+                                         g_object_ref_sink(shortcut));
+    g_object_unref(shortcut);
+
+    gtk_widget_add_controller(tree_view, controller);
 }
 
 /**********************************************************************/
@@ -1169,30 +1301,32 @@ GtkWidget *treeboxframe(const char *title)
 
     GLOBALS->is_active_treesearch_gtk2_c_6 = 1;
 
-    /* create a new modal window */
+    /* create the SST pane */
 
-    vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
-    gtk_widget_show(vbox);
+    vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_set_margin_start(vbox, 6);
+    gtk_widget_set_margin_end(vbox, 6);
+    gtk_widget_set_margin_top(vbox, 6);
+    gtk_widget_set_margin_bottom(vbox, 6);
+    gtk_widget_set_hexpand(vbox, TRUE);
+    gtk_widget_set_vexpand(vbox, TRUE);
 
     vpan = gtk_paned_new(GTK_ORIENTATION_VERTICAL); /* GLOBALS->sst_vpaned is to be used to clone
                                                        position over during reload */
     GLOBALS->sst_vpaned = (GtkPaned *)vpan;
-    if (GLOBALS->vpanedwindow_size_cache) {
-        gtk_paned_set_position(GTK_PANED(GLOBALS->sst_vpaned), GLOBALS->vpanedwindow_size_cache);
-        GLOBALS->vpanedwindow_size_cache = 0;
-    }
-    gtk_widget_show(vpan);
-    gtk_box_pack_start(GTK_BOX(vbox), vpan, TRUE, TRUE, 1);
+    gtk_box_append(GTK_BOX(vbox), vpan);
 
-    gtk_widget_set_vexpand(vpan,
-                           TRUE); /* needed for gtk3, otherwise box does not grow vertically */
+    gtk_widget_set_vexpand(vpan, TRUE); /* the pane has to grow with the SST expander */
 
     /* Hierarchy.  */
     GLOBALS->gtk2_tree_frame = gtk_frame_new(NULL);
-    gtk_container_set_border_width(GTK_CONTAINER(GLOBALS->gtk2_tree_frame), 3);
-    gtk_widget_show(GLOBALS->gtk2_tree_frame);
-
-    gtk_paned_pack1(GTK_PANED(vpan), GLOBALS->gtk2_tree_frame, TRUE, FALSE);
+    gtk_widget_set_margin_start(GLOBALS->gtk2_tree_frame, 3);
+    gtk_widget_set_margin_end(GLOBALS->gtk2_tree_frame, 3);
+    gtk_widget_set_margin_top(GLOBALS->gtk2_tree_frame, 3);
+    gtk_widget_set_margin_bottom(GLOBALS->gtk2_tree_frame, 3);
+    gtk_paned_set_start_child(GTK_PANED(vpan), GLOBALS->gtk2_tree_frame);
+    gtk_paned_set_resize_start_child(GTK_PANED(vpan), TRUE);
+    gtk_paned_set_shrink_start_child(GTK_PANED(vpan), FALSE);
 
     GwTreeNode *tree_root = gw_tree_get_root(gw_dump_file_get_tree(GLOBALS->dump_file));
 
@@ -1213,19 +1347,32 @@ GtkWidget *treeboxframe(const char *title)
                                   G_CALLBACK(XXX_tree_collapse_callback),
                                   NULL);
 
-    scrolled_win = gtk_scrolled_window_new(NULL, NULL);
+    /* GtkTreeView's interactive type-ahead builds its search popover with the
+     * same broken CSS-node insertion that affects any popover parented to the
+     * treeview (see menu.c), and it consumes F10 before the hierarchy context
+     * shortcut can run.  The SST filter entry provides the keyboard search, so
+     * keep the deprecated type-ahead popover disabled. */
+    gtk_tree_view_set_enable_search(GTK_TREE_VIEW(GLOBALS->treeview_main), FALSE);
+
+    scrolled_win = gtk_scrolled_window_new();
     gtk_widget_set_size_request(GTK_WIDGET(scrolled_win), -1, 50);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled_win),
                                    GTK_POLICY_AUTOMATIC,
                                    GTK_POLICY_AUTOMATIC);
-    gtk_widget_show(scrolled_win);
-    gtk_container_add(GTK_CONTAINER(scrolled_win), GTK_WIDGET(GLOBALS->treeview_main));
-    gtkwave_signal_connect(GLOBALS->treeview_main,
-                           "button_press_event",
-                           G_CALLBACK(hier_top_button_press_event_std),
-                           NULL);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled_win),
+                                  GTK_WIDGET(GLOBALS->treeview_main));
 
-    gtk_container_add(GTK_CONTAINER(GLOBALS->gtk2_tree_frame), scrolled_win);
+    GtkGesture *hier_click = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(hier_click), GDK_BUTTON_SECONDARY);
+    gtk_widget_add_controller(GLOBALS->treeview_main, GTK_EVENT_CONTROLLER(hier_click));
+    g_signal_connect(hier_click,
+                     "pressed",
+                     G_CALLBACK(hierarchy_right_click_cb),
+                     GLOBALS->treeview_main);
+
+    hierarchy_add_shortcuts(GLOBALS->treeview_main);
+
+    gtk_frame_set_child(GTK_FRAME(GLOBALS->gtk2_tree_frame), scrolled_win);
 
     /* Signal names.  */
     GLOBALS->sig_store_treesearch_gtk2_c_1 = gtk_list_store_new(N_COLUMNS,
@@ -1243,8 +1390,16 @@ GtkWidget *treeboxframe(const char *title)
     /* The view now holds a reference.  We can get rid of our own reference */
     g_object_unref(G_OBJECT(GLOBALS->sig_store_treesearch_gtk2_c_1));
 
+    gtk_tree_view_set_activate_on_single_click(GTK_TREE_VIEW(sig_view), FALSE);
+    gtk_tree_view_set_headers_visible(GTK_TREE_VIEW(sig_view), TRUE);
+    gtk_widget_set_hexpand(sig_view, TRUE);
+    gtk_widget_set_vexpand(sig_view, TRUE);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(sig_view),
+                                   GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   "Signals in the selected hierarchy",
+                                   -1);
+
     {
-        GtkCellRenderer *renderer;
         GtkTreeViewColumn *column;
 
         gboolean has_nonimplicit_directions =
@@ -1254,8 +1409,6 @@ GtkWidget *treeboxframe(const char *title)
         gboolean has_supplemental_vartypes =
             gw_dump_file_has_supplemental_vartypes(GLOBALS->dump_file);
 
-        renderer = gtk_cell_renderer_text_new();
-
         switch (GLOBALS->loaded_file_type) {
 #ifdef EXTLOAD_SUFFIX
             case EXTLOAD_FILE:
@@ -1263,11 +1416,8 @@ GtkWidget *treeboxframe(const char *title)
             case FST_FILE:
                 /* fallthrough for Dir is deliberate for extload and FST */
                 if (has_nonimplicit_directions) {
-                    column = gtk_tree_view_column_new_with_attributes("Dir",
-                                                                      renderer,
-                                                                      "text",
-                                                                      DIR_COLUMN,
-                                                                      NULL);
+                    column = gtk_tree_view_column_new_with_attributes(
+                        "Dir", gtk_cell_renderer_text_new(), "text", DIR_COLUMN, NULL);
                     gtk_tree_view_append_column(GTK_TREE_VIEW(sig_view), column);
                 }
                 /* fallthrough */
@@ -1275,17 +1425,14 @@ GtkWidget *treeboxframe(const char *title)
             case DUMPLESS_FILE:
                 column = gtk_tree_view_column_new_with_attributes(
                     (has_supplemental_datatypes && has_supplemental_vartypes) ? "VType" : "Type",
-                    renderer,
+                    gtk_cell_renderer_text_new(),
                     "text",
                     TYPE_COLUMN,
                     NULL);
                 gtk_tree_view_append_column(GTK_TREE_VIEW(sig_view), column);
                 if (has_supplemental_datatypes && has_supplemental_vartypes) {
-                    column = gtk_tree_view_column_new_with_attributes("DType",
-                                                                      renderer,
-                                                                      "text",
-                                                                      DTYPE_COLUMN,
-                                                                      NULL);
+                    column = gtk_tree_view_column_new_with_attributes(
+                        "DType", gtk_cell_renderer_text_new(), "text", DTYPE_COLUMN, NULL);
                     gtk_tree_view_append_column(GTK_TREE_VIEW(sig_view), column);
                 }
                 break;
@@ -1295,11 +1442,10 @@ GtkWidget *treeboxframe(const char *title)
                 break;
         }
 
-        column = gtk_tree_view_column_new_with_attributes("Signals",
-                                                          renderer,
-                                                          "text",
-                                                          NAME_COLUMN,
-                                                          NULL);
+        column = gtk_tree_view_column_new_with_attributes(
+            "Signals", gtk_cell_renderer_text_new(), "text", NAME_COLUMN, NULL);
+        gtk_tree_view_column_set_expand(column, TRUE);
+        gtk_tree_view_column_set_resizable(column, TRUE);
         gtk_tree_view_append_column(GTK_TREE_VIEW(sig_view), column);
 
         /* Setup the selection handler */
@@ -1313,49 +1459,69 @@ GtkWidget *treeboxframe(const char *title)
                                                NULL);
 
         gtkwave_signal_connect(sig_view,
-                               "button_press_event",
-                               G_CALLBACK(button_press_event_std),
+                               "row-activated",
+                               G_CALLBACK(signal_row_activated_cb),
                                NULL);
     }
 
     GLOBALS->dnd_sigview = sig_view;
 
     sig_frame = gtk_frame_new(NULL);
-    gtk_container_set_border_width(GTK_CONTAINER(sig_frame), 3);
-    gtk_widget_show(sig_frame);
+    gtk_widget_set_margin_start(sig_frame, 3);
+    gtk_widget_set_margin_end(sig_frame, 3);
+    gtk_widget_set_margin_top(sig_frame, 3);
+    gtk_widget_set_margin_bottom(sig_frame, 3);
+    gtk_paned_set_end_child(GTK_PANED(vpan), sig_frame);
+    gtk_paned_set_resize_end_child(GTK_PANED(vpan), TRUE);
+    gtk_paned_set_shrink_end_child(GTK_PANED(vpan), FALSE);
 
-    gtk_paned_pack2(GTK_PANED(vpan), sig_frame, TRUE, FALSE);
+    if (GLOBALS->vpanedwindow_size_cache) {
+        gtk_paned_set_position(GTK_PANED(vpan), GLOBALS->vpanedwindow_size_cache);
+        GLOBALS->vpanedwindow_size_cache = 0;
+    }
 
-    sig_scroll_win = gtk_scrolled_window_new(NULL, NULL);
+    sig_scroll_win = gtk_scrolled_window_new();
     gtk_widget_set_size_request(GTK_WIDGET(sig_scroll_win), 80, 100);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sig_scroll_win),
                                    GTK_POLICY_AUTOMATIC,
                                    GTK_POLICY_AUTOMATIC);
-    gtk_widget_show(sig_scroll_win);
-    gtk_container_add(GTK_CONTAINER(sig_frame), sig_scroll_win);
-    gtk_container_add(GTK_CONTAINER(sig_scroll_win), sig_view);
-    gtk_widget_show(sig_view);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sig_scroll_win), sig_view);
+    gtk_frame_set_child(GTK_FRAME(sig_frame), sig_scroll_win);
 
     /* Filter.  */
-    filter_hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 1);
-    gtk_container_set_border_width(GTK_CONTAINER(filter_hbox), 2);
-    gtk_widget_show(filter_hbox);
+    filter_hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_margin_start(filter_hbox, 2);
+    gtk_widget_set_margin_end(filter_hbox, 2);
+    gtk_widget_set_margin_top(filter_hbox, 2);
+    gtk_widget_set_margin_bottom(filter_hbox, 2);
+
+    GtkWidget *filter_label = gtk_label_new_with_mnemonic("_Filter:");
+    gtk_label_set_xalign(GTK_LABEL(filter_label), 0.0);
 
     GLOBALS->filter_entry = gtk_search_entry_new();
+    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(GLOBALS->filter_entry),
+                                          "Filter signals");
+    gtk_accessible_update_property(GTK_ACCESSIBLE(GLOBALS->filter_entry),
+                                   GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   "Signal filter expression",
+                                   -1);
+    gtk_label_set_mnemonic_widget(GTK_LABEL(filter_label), GLOBALS->filter_entry);
     if (GLOBALS->filter_str_treesearch_gtk2_c_1) {
-        gtk_entry_set_text(GTK_ENTRY(GLOBALS->filter_entry),
-                           GLOBALS->filter_str_treesearch_gtk2_c_1);
+        gtk_editable_set_text(GTK_EDITABLE(GLOBALS->filter_entry),
+                              GLOBALS->filter_str_treesearch_gtk2_c_1);
     }
-    gtk_widget_show(GLOBALS->filter_entry);
+    gtk_widget_set_hexpand(GLOBALS->filter_entry, TRUE);
+    gtk_widget_set_focus_on_click(GLOBALS->filter_entry, TRUE);
 
-    gtkwave_signal_connect(GLOBALS->filter_entry, "activate", G_CALLBACK(press_callback), NULL);
-    if (!GLOBALS->do_dynamic_treefilter) {
+    gtkwave_signal_connect(GLOBALS->filter_entry,
+                           "activate",
+                           G_CALLBACK(filter_activate_cb),
+                           NULL);
+    if (GLOBALS->do_dynamic_treefilter) {
         gtkwave_signal_connect(GLOBALS->filter_entry,
-                               "key_press_event",
-                               (GCallback)filter_edit_cb,
+                               "changed",
+                               G_CALLBACK(filter_activate_cb),
                                NULL);
-    } else {
-        gtkwave_signal_connect(GLOBALS->filter_entry, "changed", G_CALLBACK(press_callback), NULL);
     }
 
     gtk_tooltips_set_tip_2(GLOBALS->filter_entry,
@@ -1366,52 +1532,48 @@ GtkWidget *treeboxframe(const char *title)
                            "as ++ (show only non-port), +I+, +O+, +IO+, etc."
                            " Use -- to exclude all non-ports (i.e., show only all ports), -I- to "
                            "exclude all input ports, etc.");
-    gtk_box_pack_start(GTK_BOX(filter_hbox), GLOBALS->filter_entry, TRUE, TRUE, 1);
+    gtk_box_append(GTK_BOX(filter_hbox), filter_label);
+    gtk_box_append(GTK_BOX(filter_hbox), GLOBALS->filter_entry);
 
-    gtk_box_pack_start(GTK_BOX(vbox), filter_hbox, FALSE, FALSE, 1);
+    gtk_box_append(GTK_BOX(vbox), filter_hbox);
 
     /* Buttons.  */
-    hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 1);
-    gtk_widget_show(hbox);
+    hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 
     button1 = gtk_button_new_with_label("Append");
-    gtk_container_set_border_width(GTK_CONTAINER(button1), 3);
+    gtk_widget_set_hexpand(button1, TRUE);
     gtkwave_signal_connect_object(button1,
                                   "clicked",
                                   G_CALLBACK(ok_callback),
                                   GLOBALS->gtk2_tree_frame);
-    gtk_widget_show(button1);
     gtk_tooltips_set_tip_2(
         button1,
         "Add selected signal hierarchy to end of the display on the main window.");
+    gtk_box_append(GTK_BOX(hbox), button1);
 
-    gtk_box_pack_start(GTK_BOX(hbox), button1, TRUE, FALSE, 0);
-
-    button2 = gtk_button_new_with_label(" Insert ");
-    gtk_container_set_border_width(GTK_CONTAINER(button2), 3);
+    button2 = gtk_button_new_with_label("Insert");
+    gtk_widget_set_hexpand(button2, TRUE);
     gtkwave_signal_connect_object(button2,
                                   "clicked",
                                   G_CALLBACK(insert_callback),
                                   GLOBALS->gtk2_tree_frame);
-    gtk_widget_show(button2);
     gtk_tooltips_set_tip_2(
         button2,
         "Add selected signal hierarchy after last highlighted signal on the main window.");
-    gtk_box_pack_start(GTK_BOX(hbox), button2, TRUE, FALSE, 0);
+    gtk_box_append(GTK_BOX(hbox), button2);
 
-    button4 = gtk_button_new_with_label(" Replace ");
-    gtk_container_set_border_width(GTK_CONTAINER(button4), 3);
+    button4 = gtk_button_new_with_label("Replace");
+    gtk_widget_set_hexpand(button4, TRUE);
     gtkwave_signal_connect_object(button4,
                                   "clicked",
                                   G_CALLBACK(replace_callback),
                                   GLOBALS->gtk2_tree_frame);
-    gtk_widget_show(button4);
     gtk_tooltips_set_tip_2(
         button4,
         "Replace highlighted signals on the main window with signals selected above.");
-    gtk_box_pack_start(GTK_BOX(hbox), button4, TRUE, FALSE, 0);
+    gtk_box_append(GTK_BOX(hbox), button4);
 
-    gtk_box_pack_start(GTK_BOX(vbox), hbox, FALSE, FALSE, 1);
+    gtk_box_append(GTK_BOX(vbox), hbox);
     return vbox;
 }
 
@@ -1422,29 +1584,61 @@ GtkWidget *treeboxframe(const char *title)
  ****************************************************************/
 
 /*
+ * GTK4 drag sources are event controllers and use a GdkContentProvider
+ * instead of selection-data callbacks.  The provider is built lazily in the
+ * "prepare" phase so that the current tree selection is serialised exactly
+ * when the drag starts.
+ */
+static GdkContentProvider *DNDPrepareCB(GtkDragSource *source,
+                                        double x,
+                                        double y,
+                                        gpointer data)
+{
+    gboolean search = GPOINTER_TO_INT(data);
+    char *text;
+
+    (void)source;
+    (void)x;
+    (void)y;
+
+    text = search ? add_dnd_from_searchbox() : add_dnd_from_tree_window();
+    if (!text || !*text) {
+        free_2(text);
+        return NULL;
+    }
+
+    /* Advertise both the historic custom MIME type and plain G_TYPE_STRING.
+     * The GTK4 signal list drop target is a GtkDropTarget(G_TYPE_STRING), so
+     * the string form is what makes drops work there, while the MIME form
+     * keeps compatibility with anything still listening for the old target. */
+    GdkContentProvider *providers[2];
+    providers[0] = gdk_content_provider_new_typed(G_TYPE_STRING, text);
+    GBytes *bytes = g_bytes_new(text, strlen(text));
+    providers[1] = gdk_content_provider_new_for_bytes(WAVE_DRAG_TARGET_TCL, bytes);
+    g_bytes_unref(bytes);
+    free_2(text);
+
+    /* gdk_content_provider_new_union() takes ownership of the providers. */
+    return gdk_content_provider_new_union(providers, G_N_ELEMENTS(providers));
+}
+
+/*
  *	DND "drag_begin" handler, this is called whenever a drag starts.
  */
-static void DNDBeginCB(GtkWidget *widget, GdkDragContext *dc, gpointer data)
+static void DNDBeginCB(GtkDragSource *source, GdkDrag *drag, gpointer data)
 {
-    (void)widget;
+    (void)source;
+    (void)drag;
     (void)data;
-
-    // Reset the hotspot to make sure the icon is shown at the correct position in
-    // wayland.
-    gdk_drag_context_set_hotspot(dc, 0, 0);
-
-    // GtkTreeView sets the drag icon to an image of the dragged row, which can
-    // hide a large part of the drag destination. By overriding the icon to the
-    // default the destination highlight in the signal list is more visible.
-    gtk_drag_set_icon_default(dc);
 
     GLOBALS->dnd_state = 1;
 }
 
-static void DNDEndCB(GtkWidget *widget, GdkDragContext *dc, gpointer data)
+static void DNDEndCB(GtkDragSource *source, GdkDrag *drag, gboolean delete_data, gpointer data)
 {
-    (void)widget;
-    (void)dc;
+    (void)source;
+    (void)drag;
+    (void)delete_data;
     (void)data;
 
     GLOBALS->dnd_state = 0;
@@ -1452,103 +1646,32 @@ static void DNDEndCB(GtkWidget *widget, GdkDragContext *dc, gpointer data)
     redraw_signals_and_waves();
 }
 
-/*
- *	DND "drag_data_get" handler, for handling requests for DND
- *	data on the specified widget. This function is called when
- *	there is need for DND data on the source, so this function is
- *	responsable for setting up the dynamic data exchange buffer
- *	(DDE as sometimes it is called) and sending it out.
- */
-static void DNDDataRequestCBTree(GtkWidget *widget,
-                                 GdkDragContext *dc,
-                                 GtkSelectionData *selection_data,
-                                 guint info,
-                                 guint t,
-                                 gpointer data)
-{
-    (void)widget;
-    (void)dc;
-    (void)info;
-    (void)t;
-    (void)data;
-
-    int upd = 0;
-
-    char *text = add_dnd_from_tree_window();
-    if (text) {
-        gtk_selection_data_set(selection_data,
-                               GDK_SELECTION_TYPE_STRING,
-                               8,
-                               (guchar *)text,
-                               strlen(text));
-        free_2(text);
-        upd = 1;
-    }
-    if (upd) {
-        redraw_signals_and_waves();
-    }
-}
-
-static void DNDDataRequestCBSearch(GtkWidget *widget,
-                                   GdkDragContext *dc,
-                                   GtkSelectionData *selection_data,
-                                   guint info,
-                                   guint t,
-                                   gpointer data)
-{
-    (void)widget;
-    (void)dc;
-    (void)info;
-    (void)t;
-    (void)data;
-
-    int upd = 0;
-
-    char *text = add_dnd_from_searchbox();
-    if (text) {
-        gtk_selection_data_set(selection_data,
-                               GDK_SELECTION_TYPE_STRING,
-                               8,
-                               (guchar *)text,
-                               strlen(text));
-        free_2(text);
-        upd = 1;
-    }
-
-    if (upd) {
-        redraw_signals_and_waves();
-    }
-}
-
 /***********************/
 
 void dnd_setup(GtkWidget *src, gboolean search)
 {
-    GtkTargetEntry target_entry[1];
-
-    /* Set up the list of data format types that our DND
-     * callbacks will accept.
-     */
-    target_entry[0].target = (char *)WAVE_DRAG_TARGET_TCL;
-    target_entry[0].flags = 0;
-    target_entry[0].info = WAVE_DRAG_INFO_TCL;
-
-    gtk_tree_view_enable_model_drag_source(GTK_TREE_VIEW(src),
-                                           GDK_BUTTON1_MASK,
-                                           target_entry,
-                                           G_N_ELEMENTS(target_entry),
-                                           GDK_ACTION_COPY);
-
-    // connect signal after the default handler to override the default icon
-    g_signal_connect_after(src, "drag_begin", G_CALLBACK(DNDBeginCB), NULL);
-
-    if (search) {
-        gtkwave_signal_connect(src, "drag_data_get", G_CALLBACK(DNDDataRequestCBSearch), NULL);
-    } else {
-        gtkwave_signal_connect(src, "drag_data_get", G_CALLBACK(DNDDataRequestCBTree), NULL);
+    /* dnd_setup() is called on reload for the same widgets as well.  Avoid
+     * stacking a second drag source on top of the existing one. */
+    if (g_object_get_data(G_OBJECT(src), "gw-sst-drag-source")) {
+        return;
     }
 
-    g_signal_connect(src, "drag_end", G_CALLBACK(DNDEndCB), NULL);
+    GtkDragSource *source = gtk_drag_source_new();
+    gtk_drag_source_set_actions(source, GDK_ACTION_COPY);
+
+    /* GtkTreeView normally drags a snapshot of the whole row, which can hide
+     * a large part of the drop destination.  An empty paintable keeps the
+     * destination highlight in the signal list visible. */
+    GdkPaintable *empty = gdk_paintable_new_empty(1, 1);
+    gtk_drag_source_set_icon(source, empty, 0, 0);
+    g_object_unref(empty);
+
+    g_signal_connect(source, "prepare", G_CALLBACK(DNDPrepareCB), GINT_TO_POINTER(search != FALSE));
+    g_signal_connect(source, "drag-begin", G_CALLBACK(DNDBeginCB), NULL);
+    g_signal_connect(source, "drag-end", G_CALLBACK(DNDEndCB), NULL);
+
+    gtk_widget_add_controller(src, GTK_EVENT_CONTROLLER(source));
+    g_object_set_data(G_OBJECT(src), "gw-sst-drag-source", source);
 }
 
 /***************************************************************************/
@@ -1787,8 +1910,58 @@ top:
     }
 }
 
+struct recurse_import_ctx
+{
+    guint callback_action;
+    gint low;
+    gint high;
+};
+
+static void recurse_import_perform(guint callback_action, gint low, gint high)
+{
+    GtkWidget *widget = GLOBALS->mainwindow; /* otherwise using widget passed from the menu item
+                                                crashes on OSX */
+    set_window_busy(widget);
+
+    GwFacs *facs = gw_dump_file_get_facs(GLOBALS->dump_file);
+
+    if (callback_action == WV_RECURSE_INSERT) {
+        recurse_insert_callback(facs, low, high);
+    } else if (callback_action == WV_RECURSE_REPLACE) {
+        recurse_replace_callback(facs, low, high);
+    } else { // WV_RECURSE_APPEND
+        recurse_append_callback(facs, low, high);
+    }
+
+    set_window_idle(widget);
+}
+
+static void recurse_import_response_cb(AdwMessageDialog *dialog,
+                                       const char *response,
+                                       gpointer user_data)
+{
+    (void)user_data;
+
+    struct recurse_import_ctx *ctx =
+        g_object_get_data(G_OBJECT(dialog), "gw-recurse-import-ctx");
+    gboolean do_import = ctx && g_strcmp0(response, "import") == 0;
+    guint callback_action = ctx ? ctx->callback_action : 0;
+    gint low = ctx ? ctx->low : -1;
+    gint high = ctx ? ctx->high : -1;
+
+    /* Destroying the dialog also frees ctx through the data destroy notify,
+     * so all of its values have been copied out above. */
+    gtk_window_destroy(GTK_WINDOW(dialog));
+
+    if (do_import) {
+        recurse_import_perform(callback_action, low, high);
+    }
+}
+
 void recurse_import(GtkWidget *widget, guint callback_action)
 {
+    (void)widget;
+
     if (GLOBALS->sst_sig_root_treesearch_gtk2_c_1 == NULL) {
         return;
     }
@@ -1804,41 +1977,39 @@ void recurse_import(GtkWidget *widget, guint callback_action)
     }
     int fz = high - low + 1;
 
-    if (fz > WV_RECURSE_IMPORT_WARN) {
-        char recwarn[128];
-        sprintf(recwarn, "Really import %d facilit%s?", fz, (fz == 1) ? "y" : "ies");
+    if (fz > WV_RECURSE_IMPORT_WARN && GLOBALS->mainwindow) {
+        char *body = g_strdup_printf(
+            "This will import %d facilit%s from the selected hierarchy.",
+            fz,
+            (fz == 1) ? "y" : "ies");
 
-        GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(GLOBALS->mainwindow),
-                                                   GTK_DIALOG_DESTROY_WITH_PARENT,
-                                                   GTK_MESSAGE_WARNING,
-                                                   GTK_BUTTONS_YES_NO,
-                                                   "Really import %d facilit%s?",
-                                                   fz,
-                                                   (fz == 1) ? "y" : "ies");
+        AdwMessageDialog *dialog =
+            ADW_MESSAGE_DIALOG(adw_message_dialog_new(GTK_WINDOW(GLOBALS->mainwindow),
+                                                      "Import hierarchy?",
+                                                      body));
+        g_free(body);
 
-        gint response = gtk_dialog_run(GTK_DIALOG(dialog));
-        gtk_widget_destroy(dialog);
+        adw_message_dialog_add_response(dialog, "cancel", "Cancel");
+        adw_message_dialog_add_response(dialog, "import", "Import");
+        adw_message_dialog_set_response_appearance(dialog, "import", ADW_RESPONSE_SUGGESTED);
+        adw_message_dialog_set_default_response(dialog, "import");
+        adw_message_dialog_set_close_response(dialog, "cancel");
 
-        if (response != GTK_RESPONSE_YES) {
-            return;
-        }
+        struct recurse_import_ctx *ctx = g_new0(struct recurse_import_ctx, 1);
+        ctx->callback_action = callback_action;
+        ctx->low = low;
+        ctx->high = high;
+        g_object_set_data_full(G_OBJECT(dialog), "gw-recurse-import-ctx", ctx, g_free);
+
+        g_signal_connect(dialog,
+                         "response",
+                         G_CALLBACK(recurse_import_response_cb),
+                         NULL);
+        gtk_window_present(GTK_WINDOW(dialog));
+        return;
     }
 
-    widget = GLOBALS->mainwindow; /* otherwise using widget passed from the menu item
-                                     crashes on OSX */
-    set_window_busy(widget);
-
-    GwFacs *facs = gw_dump_file_get_facs(GLOBALS->dump_file);
-
-    if (callback_action == WV_RECURSE_INSERT) {
-        recurse_insert_callback(facs, low, high);
-    } else if (callback_action == WV_RECURSE_REPLACE) {
-        recurse_replace_callback(facs, low, high);
-    } else { // WV_RECURSE_APPEND
-        recurse_append_callback(facs, low, high);
-    }
-
-    set_window_idle(widget);
+    recurse_import_perform(callback_action, low, high);
 }
 
 /***************************************************************************/

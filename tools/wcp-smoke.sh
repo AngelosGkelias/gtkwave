@@ -20,6 +20,18 @@ if ! command -v nc >/dev/null 2>&1; then
     exit 1
 fi
 
+# Netcat implementations disagree on how to half-close a request stream.
+# OpenBSD nc uses -N; Ncat (the default nc on Fedora) uses -i as an idle
+# timeout and rejects -N.  Pick the local flavour once so the smoke test is
+# portable.
+if nc -h 2>&1 | grep -qi 'ncat'; then
+    # Reload replies asynchronously, so keep the connection open past the
+    # server's reload interval.
+    nc_close() { nc -i 3 "$@" 2>/dev/null; }
+else
+    nc_close() { nc -N "$@"; }
+fi
+
 tmpdir="$(mktemp -d)"
 cleanup() {
     if [ -n "${GTKWAVE_PID:-}" ]; then
@@ -29,17 +41,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-"$GTKWAVE_BIN" --wcp-port="$PORT" "$WAVE_FILE" >"$tmpdir/gtkwave.log" 2>&1 &
+"$GTKWAVE_BIN" --wcp --wcp-port="$PORT" "$WAVE_FILE" >"$tmpdir/gtkwave.log" 2>&1 &
 GTKWAVE_PID=$!
 
 greeted=0
 i=0
 while [ "$i" -lt 50 ]; do
-    if printf '' | nc -w 1 localhost "$PORT" >"$tmpdir/greet" 2>/dev/null; then
-        if grep -q '"type":"greeting"' "$tmpdir/greet"; then
-            greeted=1
-            break
-        fi
+    printf '' | nc_close -w 1 localhost "$PORT" >"$tmpdir/greet" 2>/dev/null || true
+    if grep -q '"type":"greeting"' "$tmpdir/greet"; then
+        greeted=1
+        break
     fi
     i=$((i + 1))
     sleep 0.1
@@ -52,7 +63,7 @@ fi
 ( printf '%s\n' \
     '{"type":"command","command":"add_items","items":["des"],"recursive":true}' \
     '{"type":"command","command":"get_item_list"}'; \
-    sleep 1 ) | nc -N localhost "$PORT" >"$tmpdir/out1"
+    sleep 1 ) | nc_close -w 1 localhost "$PORT" >"$tmpdir/out1" || true
 
 if ! grep -q '"command":"add_items"' "$tmpdir/out1"; then
     echo "error: add_items response missing" >&2
@@ -60,16 +71,16 @@ if ! grep -q '"command":"add_items"' "$tmpdir/out1"; then
 fi
 
 item_id="$(grep '"command":"get_item_list"' "$tmpdir/out1" | tail -n 1 | \
-    sed -n 's/.*"ids":\\[\\([0-9][0-9]*\\).*/\\1/p')"
+    sed -n 's/.*"ids":\["\([^"]*\)".*/\1/p')"
 if [ -z "$item_id" ]; then
     echo "error: get_item_list did not return any ids" >&2
     exit 1
 fi
 
 ( printf '%s\n' \
-    "{\"type\":\"command\",\"command\":\"get_item_info\",\"ids\":[${item_id}]}" \
-    "{\"type\":\"command\",\"command\":\"set_item_color\",\"id\":${item_id},\"color\":\"red\"}"; \
-    sleep 1 ) | nc -N localhost "$PORT" >"$tmpdir/out2"
+    "{\"type\":\"command\",\"command\":\"get_item_info\",\"ids\":[\"${item_id}\"]}" \
+    "{\"type\":\"command\",\"command\":\"set_item_color\",\"id\":\"${item_id}\",\"color\":\"red\"}"; \
+    sleep 1 ) | nc_close -w 1 localhost "$PORT" >"$tmpdir/out2" || true
 
 if ! grep -q '"command":"get_item_info"' "$tmpdir/out2"; then
     echo "error: get_item_info response missing" >&2
@@ -85,7 +96,7 @@ fi
     '{"type":"command","command":"set_viewport_to","timestamp":100}' \
     '{"type":"command","command":"set_viewport_range","start":0,"end":1000}' \
     '{"type":"command","command":"zoom_to_fit","viewport_idx":0}'; \
-    sleep 1 ) | nc -N localhost "$PORT" >"$tmpdir/out3"
+    sleep 1 ) | nc_close -w 1 localhost "$PORT" >"$tmpdir/out3" || true
 
 if ! grep -q '"command":"add_markers"' "$tmpdir/out3"; then
     echo "error: add_markers response missing" >&2
@@ -98,7 +109,7 @@ fi
 
 ( printf '%s\n' \
     '{"type":"command","command":"reload"}'; \
-    sleep 2 ) | nc -N localhost "$PORT" >"$tmpdir/out4"
+    sleep 2 ) | nc_close -w 1 localhost "$PORT" >"$tmpdir/out4" || true
 
 if ! grep -q '"event":"waveforms_loaded"' "$tmpdir/out4"; then
     echo "error: waveforms_loaded event missing after reload" >&2

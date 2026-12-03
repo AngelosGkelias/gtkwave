@@ -15,6 +15,8 @@
 #include "globals.h"
 #include <config.h>
 #include <gtk/gtk.h>
+#include <adwaita.h>
+#include <gdk/gdkkeysyms.h>
 #include "gtk23compat.h"
 #include "analyzer.h"
 #include "symbol.h"
@@ -77,13 +79,17 @@ static const char *regex_type[] = {"(?:\\[.*\\])*$",
                                    ""};
 static const char *regex_name[] = {"WRange", "WStrand", "Range", "Strand", "None"};
 
-static void on_changed(GtkComboBox *widget, gpointer user_data)
+static void on_changed(GObject *object, GParamSpec *pspec, gpointer user_data)
 {
+    (void)pspec;
     (void)user_data;
 
-    GtkComboBox *combo_box = widget;
-    int which = gtk_combo_box_get_active(combo_box);
+    int which = gtk_drop_down_get_selected(GTK_DROP_DOWN(object));
     int i;
+
+    if (which < 0 || which >= (int)G_N_ELEMENTS(regex_name)) {
+        return;
+    }
 
     for (i = 0; i < 5; i++)
         GLOBALS->regex_mutex_search_c_1[i] = 0;
@@ -577,7 +583,9 @@ void search_enter_callback(GtkWidget *widget, GtkWidget *do_warning)
     GLOBALS->is_searching_running_search_c_1 = ~0;
     wave_gtk_grab_add(widget);
 
-    const gchar *entry_text = gtk_entry_get_text(GTK_ENTRY(GLOBALS->entry_search_c_3));
+    const gchar *entry_text = GLOBALS->entry_search_c_3
+                                  ? gtk_editable_get_text(GTK_EDITABLE(GLOBALS->entry_search_c_3))
+                                  : GLOBALS->searchbox_text_search_c_1;
     entry_text = entry_text ? entry_text : "";
     DEBUG(printf("Entry contents: %s\n", entry_text));
 
@@ -690,20 +698,57 @@ void search_enter_callback(GtkWidget *widget, GtkWidget *do_warning)
         }
 }
 
-static void destroy_callback(GtkWidget *widget, GtkWidget *nothing)
+static gboolean search_operation_running(void)
+{
+    return GLOBALS->is_insert_running_search_c_1 || GLOBALS->is_replace_running_search_c_1 ||
+           GLOBALS->is_append_running_search_c_1 || GLOBALS->is_searching_running_search_c_1;
+}
+
+static gboolean search_close_request_cb(GtkWindow *window, gpointer user_data)
+{
+    (void)window;
+    (void)user_data;
+
+    if (search_operation_running()) {
+        return TRUE; /* do not pull the widgets out from under a running import */
+    }
+
+    GLOBALS->is_active_search_c_4 = 0;
+    GLOBALS->window_search_c_7 = NULL;
+    GLOBALS->entry_search_c_3 = NULL;
+    GLOBALS->sig_store_search = NULL;
+    GLOBALS->sig_selection_search = NULL;
+    GLOBALS->sig_view_search = NULL;
+
+    return FALSE; /* allow the window to be destroyed */
+}
+
+static void search_exit_cb(GtkWidget *widget, gpointer user_data)
 {
     (void)widget;
-    (void)nothing;
+    (void)user_data;
 
-    if ((!GLOBALS->is_insert_running_search_c_1) && (!GLOBALS->is_replace_running_search_c_1) &&
-        (!GLOBALS->is_append_running_search_c_1) && (!GLOBALS->is_searching_running_search_c_1)) {
-        GLOBALS->is_active_search_c_4 = 0;
-        gtk_widget_destroy(GLOBALS->window_search_c_7);
-        GLOBALS->window_search_c_7 = NULL;
-        GLOBALS->sig_store_search = NULL;
-        GLOBALS->sig_selection_search = NULL;
-        GLOBALS->sig_view_search = NULL;
+    if (GLOBALS->window_search_c_7) {
+        gtk_window_close(GTK_WINDOW(GLOBALS->window_search_c_7));
     }
+}
+
+static gboolean search_key_pressed_cb(GtkEventControllerKey *controller,
+                                      guint keyval,
+                                      guint keycode,
+                                      GdkModifierType state,
+                                      gpointer user_data)
+{
+    (void)controller;
+    (void)keycode;
+    (void)state;
+
+    if (keyval == GDK_KEY_Escape) {
+        gtk_window_close(GTK_WINDOW(user_data));
+        return TRUE;
+    }
+
+    return FALSE;
 }
 
 static void select_all_callback(GtkWidget *widget, GtkWidget *nothing)
@@ -728,7 +773,6 @@ static void unselect_all_callback(GtkWidget *widget, GtkWidget *nothing)
 void searchbox(const char *title, GCallback func)
 {
     int i;
-    const gchar *titles[] = {"Matches"};
     int cached_which = GLOBALS->regex_which_search_c_1;
 
     /* fix problem where ungrab doesn't occur if button pressed + simultaneous accelerator key
@@ -737,8 +781,8 @@ void searchbox(const char *title, GCallback func)
         XXX_gdk_pointer_ungrab(GDK_CURRENT_TIME);
     }
 
-    if (GLOBALS->is_active_search_c_4) {
-        gdk_window_raise(gtk_widget_get_window(GLOBALS->window_search_c_7));
+    if (GLOBALS->is_active_search_c_4 && GLOBALS->window_search_c_7) {
+        gtk_window_present(GTK_WINDOW(GLOBALS->window_search_c_7));
         return;
     }
 
@@ -749,42 +793,74 @@ void searchbox(const char *title, GCallback func)
     GLOBALS->cleanup_search_c_5 = func;
     GLOBALS->num_rows_search_c_2 = GLOBALS->selected_rows_search_c_2 = 0;
 
-    /* create a new modal window */
-    GLOBALS->window_search_c_7 =
-        gtk_window_new(GLOBALS->disable_window_manager ? GTK_WINDOW_POPUP : GTK_WINDOW_TOPLEVEL);
-    install_focus_cb(GLOBALS->window_search_c_7,
-                     ((char *)&GLOBALS->window_search_c_7) - ((char *)GLOBALS));
+    GtkWidget *window = adw_window_new();
+    GLOBALS->window_search_c_7 = window;
+    install_focus_cb(window, ((char *)&GLOBALS->window_search_c_7) - ((char *)GLOBALS));
 
-    gtk_window_set_title(GTK_WINDOW(GLOBALS->window_search_c_7), title);
-    gtkwave_signal_connect(GLOBALS->window_search_c_7,
-                           "delete_event",
-                           (GCallback)destroy_callback,
+    gtk_window_set_title(GTK_WINDOW(window), title);
+    gtk_window_set_default_size(GTK_WINDOW(window), 560, 520);
+    gtkwave_signal_connect(window,
+                           "close-request",
+                           G_CALLBACK(search_close_request_cb),
                            NULL);
-    gtk_container_set_border_width(GTK_CONTAINER(GLOBALS->window_search_c_7), 12);
+
+    GtkEventController *key_controller = gtk_event_controller_key_new();
+    gtk_widget_add_controller(window, key_controller);
+    g_signal_connect(key_controller,
+                     "key-pressed",
+                     G_CALLBACK(search_key_pressed_cb),
+                     window);
 
     GtkWidget *main_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
-    gtk_container_add(GTK_CONTAINER(GLOBALS->window_search_c_7), main_vbox);
+    gtk_widget_set_margin_start(main_vbox, 12);
+    gtk_widget_set_margin_end(main_vbox, 12);
+    gtk_widget_set_margin_top(main_vbox, 12);
+    gtk_widget_set_margin_bottom(main_vbox, 12);
+    gtk_widget_set_vexpand(main_vbox, TRUE);
 
-    GtkWidget *label = gtk_label_new("Signal Search Expression");
+    AdwToolbarView *toolbar_view = ADW_TOOLBAR_VIEW(adw_toolbar_view_new());
+    gtk_widget_set_vexpand(GTK_WIDGET(toolbar_view), TRUE);
+
+    if (!GLOBALS->disable_window_manager) {
+        AdwHeaderBar *header = ADW_HEADER_BAR(adw_header_bar_new());
+        GtkWidget *title_widget = gtk_label_new(title);
+        gtk_widget_add_css_class(title_widget, "title");
+        adw_header_bar_set_title_widget(header, title_widget);
+        adw_toolbar_view_add_top_bar(toolbar_view, GTK_WIDGET(header));
+    } else {
+        gtk_window_set_decorated(GTK_WINDOW(window), FALSE);
+    }
+
+    adw_toolbar_view_set_content(toolbar_view, main_vbox);
+    adw_window_set_content(ADW_WINDOW(window), GTK_WIDGET(toolbar_view));
+
+    GtkWidget *label = gtk_label_new_with_mnemonic("_Signal Search Expression");
     gtk_label_set_xalign(GTK_LABEL(label), 0.0);
-    gtk_box_pack_start(GTK_BOX(main_vbox), label, FALSE, FALSE, 0);
 
     GLOBALS->entry_search_c_3 = X_gtk_entry_new_with_max_length(256);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(GLOBALS->entry_search_c_3),
+                                   GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   "Signal search expression",
+                                   -1);
+    gtk_label_set_mnemonic_widget(GTK_LABEL(label), GLOBALS->entry_search_c_3);
     gtkwave_signal_connect(GLOBALS->entry_search_c_3,
                            "activate",
                            G_CALLBACK(search_enter_callback),
                            GLOBALS->entry_search_c_3);
-    gtk_entry_set_text(GTK_ENTRY(GLOBALS->entry_search_c_3), GLOBALS->searchbox_text_search_c_1);
+    gtk_editable_set_text(GTK_EDITABLE(GLOBALS->entry_search_c_3),
+                          GLOBALS->searchbox_text_search_c_1);
     gtk_editable_select_region(GTK_EDITABLE(GLOBALS->entry_search_c_3),
                                0,
                                gtk_entry_get_text_length(GTK_ENTRY(GLOBALS->entry_search_c_3)));
+    gtk_widget_set_hexpand(GLOBALS->entry_search_c_3, TRUE);
     gtk_tooltips_set_tip_2(
         GLOBALS->entry_search_c_3,
         "Enter search expression here.  POSIX Wildcards are allowed.  Note that you may also "
         "modify the search criteria by selecting ``[W]Range'', ``[W]Strand'', or ``None'' for "
         "suffix "
         "matching.");
-    gtk_box_pack_start(GTK_BOX(main_vbox), GLOBALS->entry_search_c_3, FALSE, FALSE, 0);
+    gtk_box_append(GTK_BOX(main_vbox), label);
+    gtk_box_append(GTK_BOX(main_vbox), GLOBALS->entry_search_c_3);
 
     /* Allocate memory for the data that is used later */
     GLOBALS->pdata = calloc_2(1, sizeof(SearchProgressData));
@@ -794,8 +870,7 @@ void searchbox(const char *title, GCallback func)
     GLOBALS->pdata->pbar = gtk_progress_bar_new();
     gtk_progress_bar_set_text(GTK_PROGRESS_BAR(GLOBALS->pdata->pbar), " ");
     gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(GLOBALS->pdata->pbar), 0.0);
-    gtk_widget_show(GLOBALS->pdata->pbar);
-    gtk_box_pack_start(GTK_BOX(main_vbox), GLOBALS->pdata->pbar, FALSE, FALSE, 0);
+    gtk_box_append(GTK_BOX(main_vbox), GLOBALS->pdata->pbar);
 
     GLOBALS->sig_store_search = gtk_list_store_new(N_COLUMNS, G_TYPE_STRING, G_TYPE_POINTER);
     GLOBALS->sig_view_search =
@@ -804,9 +879,18 @@ void searchbox(const char *title, GCallback func)
     /* The view now holds a reference.  We can get rid of our own reference */
     g_object_unref(G_OBJECT(GLOBALS->sig_store_search));
 
-    GtkCellRenderer *renderer = gtk_cell_renderer_text_new();
-    GtkTreeViewColumn *column =
-        gtk_tree_view_column_new_with_attributes(titles[0], renderer, "text", NAME_COLUMN, NULL);
+    gtk_tree_view_set_activate_on_single_click(GTK_TREE_VIEW(GLOBALS->sig_view_search), FALSE);
+    gtk_widget_set_hexpand(GLOBALS->sig_view_search, TRUE);
+    gtk_widget_set_vexpand(GLOBALS->sig_view_search, TRUE);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(GLOBALS->sig_view_search),
+                                   GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   "Signal search matches",
+                                   -1);
+
+    GtkTreeViewColumn *column = gtk_tree_view_column_new_with_attributes(
+        "Matches", gtk_cell_renderer_text_new(), "text", NAME_COLUMN, NULL);
+    gtk_tree_view_column_set_expand(column, TRUE);
+    gtk_tree_view_column_set_resizable(column, TRUE);
     gtk_tree_view_append_column(GTK_TREE_VIEW(GLOBALS->sig_view_search), column);
 
     /* Setup the selection handler */
@@ -820,22 +904,21 @@ void searchbox(const char *title, GCallback func)
 
     gtk_list_store_clear(GTK_LIST_STORE(GLOBALS->sig_store_search));
 
-    gtk_widget_show(GLOBALS->sig_view_search);
-
     dnd_setup(GLOBALS->sig_view_search, TRUE);
 
-    GtkWidget *scrolled_win = gtk_scrolled_window_new(NULL, NULL);
-    gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(scrolled_win), GTK_SHADOW_IN);
+    GtkWidget *scrolled_win = gtk_scrolled_window_new();
+    gtk_widget_add_css_class(scrolled_win, "frame");
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled_win),
                                    GTK_POLICY_AUTOMATIC,
                                    GTK_POLICY_AUTOMATIC);
     gtk_widget_set_size_request(GTK_WIDGET(scrolled_win), -1, 300);
-    gtk_container_add(GTK_CONTAINER(scrolled_win), GLOBALS->sig_view_search);
+    gtk_widget_set_vexpand(scrolled_win, TRUE);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled_win), GLOBALS->sig_view_search);
 
-    gtk_box_pack_start(GTK_BOX(main_vbox), scrolled_win, TRUE, TRUE, 0);
+    gtk_box_append(GTK_BOX(main_vbox), scrolled_win);
 
     GtkWidget *button_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-    gtk_box_pack_start(GTK_BOX(main_vbox), button_box, FALSE, FALSE, 0);
+    gtk_box_append(GTK_BOX(main_vbox), button_box);
 
     GtkWidget *select_all_button = gtk_button_new_with_label("Select All");
     gtkwave_signal_connect_object(select_all_button,
@@ -843,11 +926,11 @@ void searchbox(const char *title, GCallback func)
                                   G_CALLBACK(select_all_callback),
                                   GLOBALS->window_search_c_7);
     gtk_tooltips_set_tip_2(select_all_button, "Highlight all signals listed in the match window.");
-    gtk_box_pack_start(GTK_BOX(button_box), select_all_button, TRUE, FALSE, 0);
+    gtk_widget_set_hexpand(select_all_button, TRUE);
+    gtk_box_append(GTK_BOX(button_box), select_all_button);
 
-    GtkWidget *combo_box = gtk_combo_box_text_new();
+    GtkWidget *combo_box = gtk_drop_down_new_from_strings(regex_name);
     for (i = 0; i < 5; i++) {
-        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo_box), regex_name[i]);
         GLOBALS->regex_mutex_search_c_1[i] = 0;
     }
 
@@ -856,8 +939,12 @@ void searchbox(const char *title, GCallback func)
         GLOBALS->regex_which_search_c_1 = 0;
     GLOBALS->regex_mutex_search_c_1[GLOBALS->regex_which_search_c_1] =
         1; /* configure for "range", etc */
-    gtk_combo_box_set_active(GTK_COMBO_BOX(combo_box), GLOBALS->regex_which_search_c_1);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(combo_box), GLOBALS->regex_which_search_c_1);
 
+    gtk_accessible_update_property(GTK_ACCESSIBLE(combo_box),
+                                   GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   "Signal name suffix matching mode",
+                                   -1);
     gtk_tooltips_set_tip_2(
         combo_box,
         "You may "
@@ -871,9 +958,10 @@ void searchbox(const char *title, GCallback func)
         "Note that when ``None'' "
         "is selected, the search string may be located anywhere in the signal name.");
 
-    g_signal_connect(combo_box, "changed", G_CALLBACK(on_changed), NULL);
+    g_signal_connect(combo_box, "notify::selected", G_CALLBACK(on_changed), NULL);
 
-    gtk_box_pack_start(GTK_BOX(button_box), combo_box, TRUE, TRUE, 0);
+    gtk_widget_set_hexpand(combo_box, TRUE);
+    gtk_box_append(GTK_BOX(button_box), combo_box);
 
     GtkWidget *unselect_all_button = gtk_button_new_with_label("Unselect All");
     gtkwave_signal_connect_object(unselect_all_button,
@@ -882,10 +970,11 @@ void searchbox(const char *title, GCallback func)
                                   GLOBALS->window_search_c_7);
     gtk_tooltips_set_tip_2(unselect_all_button,
                            "Unhighlight all signals listed in the match window.");
-    gtk_box_pack_start(GTK_BOX(button_box), unselect_all_button, TRUE, TRUE, 0);
+    gtk_widget_set_hexpand(unselect_all_button, TRUE);
+    gtk_box_append(GTK_BOX(button_box), unselect_all_button);
 
     GtkWidget *button_box2 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-    gtk_box_pack_start(GTK_BOX(main_vbox), button_box2, FALSE, FALSE, 0);
+    gtk_box_append(GTK_BOX(main_vbox), button_box2);
 
     GtkWidget *append_button = gtk_button_new_with_label("Append");
     gtkwave_signal_connect_object(append_button,
@@ -894,7 +983,8 @@ void searchbox(const char *title, GCallback func)
                                   GLOBALS->window_search_c_7);
     gtk_tooltips_set_tip_2(append_button,
                            "Add selected signals to end of the display on the main window.");
-    gtk_box_pack_start(GTK_BOX(button_box2), append_button, TRUE, TRUE, 0);
+    gtk_widget_set_hexpand(append_button, TRUE);
+    gtk_box_append(GTK_BOX(button_box2), append_button);
 
     GtkWidget *insert_button = gtk_button_new_with_label("Insert");
     gtkwave_signal_connect_object(insert_button,
@@ -904,7 +994,8 @@ void searchbox(const char *title, GCallback func)
     gtk_tooltips_set_tip_2(
         insert_button,
         "Add selected signals after last highlighted signal on the main window.");
-    gtk_box_pack_start(GTK_BOX(button_box2), insert_button, TRUE, TRUE, 0);
+    gtk_widget_set_hexpand(insert_button, TRUE);
+    gtk_box_append(GTK_BOX(button_box2), insert_button);
 
     GtkWidget *replace_button = gtk_button_new_with_label("Replace");
     gtkwave_signal_connect_object(replace_button,
@@ -914,18 +1005,20 @@ void searchbox(const char *title, GCallback func)
     gtk_tooltips_set_tip_2(
         replace_button,
         "Replace highlighted signals on the main window with signals selected above.");
-    gtk_box_pack_start(GTK_BOX(button_box2), replace_button, TRUE, TRUE, 0);
+    gtk_widget_set_hexpand(replace_button, TRUE);
+    gtk_box_append(GTK_BOX(button_box2), replace_button);
 
     GtkWidget *exit_button = gtk_button_new_with_label("Exit");
-    gtkwave_signal_connect_object(exit_button,
-                                  "clicked",
-                                  G_CALLBACK(destroy_callback),
-                                  GLOBALS->window_search_c_7);
+    gtkwave_signal_connect(exit_button, "clicked", G_CALLBACK(search_exit_cb), NULL);
     gtk_tooltips_set_tip_2(exit_button, "Do nothing and return to the main window.");
-    gtk_box_pack_start(GTK_BOX(button_box2), exit_button, TRUE, TRUE, 0);
+    gtk_widget_set_hexpand(exit_button, TRUE);
+    gtk_box_append(GTK_BOX(button_box2), exit_button);
 
-    gtk_widget_show_all(GLOBALS->window_search_c_7);
+    gtk_window_set_default_widget(GTK_WINDOW(window), GLOBALS->entry_search_c_3);
+    gtk_window_present(GTK_WINDOW(window));
 
     if (strlen(GLOBALS->searchbox_text_search_c_1) > 0)
         search_enter_callback(GLOBALS->entry_search_c_3, NULL);
+
+    gtk_widget_grab_focus(GLOBALS->entry_search_c_3);
 }

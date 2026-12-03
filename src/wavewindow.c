@@ -33,12 +33,6 @@ static const GdkModifierType bmask[4] = {0,
                                          GDK_BUTTON1_MASK,
                                          0,
                                          GDK_BUTTON3_MASK}; /* button 1, 3 press/rel encodings */
-#ifndef WAVE_ALLOW_GTK3_SEAT_VS_POINTER_GRAB_UNGRAB
-static const GdkEventMask m_bmask[4] = {0,
-                                        GDK_BUTTON1_MOTION_MASK,
-                                        0,
-                                        GDK_BUTTON3_MOTION_MASK}; /* button 1, 3 motion encodings */
-#endif
 
 /******************************************************************/
 
@@ -110,10 +104,13 @@ GwTime cook_markertime(GwTime marker, gint x, gint y)
     GwMarker *closest_marker = gw_named_markers_find_closest(markers, marker, &closest_named);
     closest_named = ABS(closest_named);
 
-    GtkAllocation allocation;
-    gtk_widget_get_allocation(GLOBALS->wavearea, &allocation);
+    gint wavearea_height = GLOBALS->waveheight;
 
-    num_traces_displayable = allocation.height / (GLOBALS->fontheight);
+    if (wavearea_height < 1) {
+        wavearea_height = gtk_widget_get_height(GLOBALS->wavearea);
+    }
+
+    num_traces_displayable = wavearea_height / (GLOBALS->fontheight);
     num_traces_displayable--; /* for the time trace that is always there */
 
     y -= GLOBALS->fontheight;
@@ -438,184 +435,249 @@ static void button_motion_common(gint xin, gint yin, int pressrel, int is_button
     gtk_widget_queue_draw(GLOBALS->wavearea);
 }
 
-static gint motion_notify_event(GtkWidget *widget, GdkEventMotion *event)
+static gdouble wavearea_pointer_x = 0.0;
+static gdouble wavearea_pointer_y = 0.0;
+
+static gdouble wavearea_edge_x = 0.0;
+static gdouble wavearea_edge_y = 0.0;
+static GdkModifierType wavearea_edge_state = 0;
+static guint wavearea_edge_timer = 0;
+static struct Global *wavearea_edge_context = NULL;
+static gboolean wavearea_drag_active = FALSE;
+static GdkModifierType wavearea_drag_state = 0;
+
+static void wavearea_stop_edge_scroll(void)
 {
-    (void)widget;
+    if (wavearea_edge_timer) {
+        g_source_remove(wavearea_edge_timer);
+        wavearea_edge_timer = 0;
+    }
+    wavearea_edge_context = NULL;
+}
 
+static gboolean motion_notify_common(gdouble xin, gdouble yin, GdkModifierType state);
+
+static gboolean wavearea_edge_scroll_tick(gpointer user_data)
+{
+    struct Global *g_old = GLOBALS;
+    gboolean scrolled;
+
+    (void)user_data;
+
+    if (wavearea_edge_context == NULL) {
+        return G_SOURCE_REMOVE;
+    }
+
+    set_GLOBALS(wavearea_edge_context);
+
+    if ((!GLOBALS->in_button_press_wavewindow_c_1) || (!GLOBALS->wave_scrolling)) {
+        wavearea_stop_edge_scroll();
+        set_GLOBALS(g_old);
+        return G_SOURCE_REMOVE;
+    }
+
+    scrolled = motion_notify_common(wavearea_edge_x, wavearea_edge_y, wavearea_edge_state);
+
+    if (!scrolled) {
+        wavearea_stop_edge_scroll();
+        set_GLOBALS(g_old);
+        return G_SOURCE_REMOVE;
+    }
+
+    set_GLOBALS(g_old);
+    return G_SOURCE_CONTINUE;
+}
+
+static gboolean motion_notify_common(gdouble xin, gdouble yin, GdkModifierType state)
+{
     gdouble x, y, pixstep, offset;
-    GdkModifierType state;
     GwTime newcurr;
-    int scrolled;
+    int scrolled = 0;
+    gdouble raw_x = xin;
 
-    gint xi, yi;
+    y = yin;
 
-    int dummy_x, dummy_y;
-    get_window_xypos(&dummy_x, &dummy_y);
+    if (xin < 0)
+        xin = 0;
+    if (xin > (GLOBALS->wavewidth - 1))
+        xin = (GLOBALS->wavewidth - 1);
+
+    x = xin; /* for pix time calc */
 
     GwMarker *primary_marker = gw_project_get_primary_marker(GLOBALS->project);
     GwMarker *baseline_marker = gw_project_get_baseline_marker(GLOBALS->project);
     GwMarker *ghost_marker = gw_project_get_ghost_marker(GLOBALS->project);
 
-    if (event->is_hint) {
-        WAVE_GDK_GET_POINTER(event->window, &x, &y, &xi, &yi, &state);
-        WAVE_GDK_GET_POINTER_COPY;
-    } else {
-        x = event->x;
-        y = event->y;
-        state = event->state;
+    if ((state & bmask[GLOBALS->in_button_press_wavewindow_c_1]) && (GLOBALS->in_button_press_wavewindow_c_1)) /* needed for retargeting in AIX/X11 */
+    {
+        if (raw_x < 0) {
+            if (GLOBALS->wave_scrolling)
+                if (GLOBALS->tims.start > GLOBALS->tims.first) {
+                    if (GLOBALS->nsperframe < 10) {
+                        GLOBALS->tims.start -= GLOBALS->nsperframe;
+                    } else {
+                        GLOBALS->tims.start -= (GLOBALS->nsperframe / 10);
+                    }
+                    if (GLOBALS->tims.start < GLOBALS->tims.first)
+                        GLOBALS->tims.start = GLOBALS->tims.first;
+
+                    GLOBALS->tims.timecache = GLOBALS->tims.start;
+                    GwTime markertime = time_trunc(GLOBALS->tims.start);
+
+                    gw_marker_set_position(primary_marker, markertime);
+                    gw_marker_set_enabled(primary_marker, TRUE);
+
+                    gtk_adjustment_set_value(GTK_ADJUSTMENT(GLOBALS->wave_hslider), markertime);
+
+                    g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider), "changed");
+                    g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider), "value_changed");
+                    scrolled = 1;
+                }
+            x = 0;
+        } else if (raw_x > GLOBALS->wavewidth) {
+            if (GLOBALS->wave_scrolling)
+                if (GLOBALS->tims.start != GLOBALS->tims.last) {
+                    gfloat pageinc;
+
+                    pageinc = (gfloat)(((gdouble)GLOBALS->wavewidth) * GLOBALS->nspx);
+
+                    if (GLOBALS->nsperframe < 10) {
+                        GLOBALS->tims.start += GLOBALS->nsperframe;
+                    } else {
+                        GLOBALS->tims.start += (GLOBALS->nsperframe / 10);
+                    }
+
+                    if (GLOBALS->tims.start > GLOBALS->tims.last - pageinc + 1)
+                        GLOBALS->tims.start = time_trunc(GLOBALS->tims.last - pageinc + 1);
+                    if (GLOBALS->tims.start < GLOBALS->tims.first)
+                        GLOBALS->tims.start = GLOBALS->tims.first;
+
+                    GwTime markertime = time_trunc(GLOBALS->tims.start + pageinc);
+                    if (markertime > GLOBALS->tims.last) {
+                        markertime = GLOBALS->tims.last;
+                    }
+
+                    gw_marker_set_position(primary_marker, markertime);
+                    gw_marker_set_enabled(primary_marker, TRUE);
+
+                    gtk_adjustment_set_value(GTK_ADJUSTMENT(GLOBALS->wave_hslider),
+                                             GLOBALS->tims.timecache = GLOBALS->tims.start);
+
+                    g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider), "changed");
+                    g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider), "value_changed");
+                    scrolled = 1;
+                }
+            x = GLOBALS->wavewidth - 1;
+        }
+    } else if ((state & GDK_BUTTON2_MASK) && gw_marker_is_enabled(baseline_marker)) {
+        button_motion_common(x, y, 0, -1); /* neg one says don't clear tims.baseline */
     }
 
-    do {
-        scrolled = 0;
-        if (state &
-            bmask[GLOBALS->in_button_press_wavewindow_c_1]) /* needed for retargeting in AIX/X11 */
-        {
-            if (x < 0) {
-                if (GLOBALS->wave_scrolling)
-                    if (GLOBALS->tims.start > GLOBALS->tims.first) {
-                        if (GLOBALS->nsperframe < 10) {
-                            GLOBALS->tims.start -= GLOBALS->nsperframe;
-                        } else {
-                            GLOBALS->tims.start -= (GLOBALS->nsperframe / 10);
-                        }
-                        if (GLOBALS->tims.start < GLOBALS->tims.first)
-                            GLOBALS->tims.start = GLOBALS->tims.first;
+    pixstep = ((gdouble)GLOBALS->nsperframe) / ((gdouble)GLOBALS->pixelsperframe);
+    newcurr = GLOBALS->tims.start + (offset = x * pixstep);
+    if ((offset - ((int)offset)) > 0.5) /* round to nearest integer ns */
+    {
+        newcurr++;
+    }
 
-                        GLOBALS->tims.timecache = GLOBALS->tims.start;
-                        GwTime markertime = time_trunc(GLOBALS->tims.start);
+    if (newcurr > GLOBALS->tims.last)
+        newcurr = GLOBALS->tims.last;
 
-                        gw_marker_set_position(primary_marker, markertime);
-                        gw_marker_set_enabled(primary_marker, TRUE);
+    if (newcurr != GLOBALS->prevtim_wavewindow_c_1) {
+        update_currenttime(time_trunc(newcurr));
+        GLOBALS->prevtim_wavewindow_c_1 = newcurr;
+    }
 
-                        gtk_adjustment_set_value(GTK_ADJUSTMENT(GLOBALS->wave_hslider), markertime);
+    if (state & bmask[GLOBALS->in_button_press_wavewindow_c_1]) {
+        button_motion_common(x, y, 0, 0);
+    }
 
-                        g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider), "changed");
-                        g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider),
-                                              "value_changed");
-                        scrolled = 1;
-                    }
-                x = 0;
-            } else if (x > GLOBALS->wavewidth) {
-                if (GLOBALS->wave_scrolling)
-                    if (GLOBALS->tims.start != GLOBALS->tims.last) {
-                        gfloat pageinc;
-
-                        pageinc = (gfloat)(((gdouble)GLOBALS->wavewidth) * GLOBALS->nspx);
-
-                        if (GLOBALS->nsperframe < 10) {
-                            GLOBALS->tims.start += GLOBALS->nsperframe;
-                        } else {
-                            GLOBALS->tims.start += (GLOBALS->nsperframe / 10);
-                        }
-
-                        if (GLOBALS->tims.start > GLOBALS->tims.last - pageinc + 1)
-                            GLOBALS->tims.start = time_trunc(GLOBALS->tims.last - pageinc + 1);
-                        if (GLOBALS->tims.start < GLOBALS->tims.first)
-                            GLOBALS->tims.start = GLOBALS->tims.first;
-
-                        GwTime markertime = time_trunc(GLOBALS->tims.start + pageinc);
-                        if (markertime > GLOBALS->tims.last) {
-                            markertime = GLOBALS->tims.last;
-                        }
-
-                        gw_marker_set_position(primary_marker, markertime);
-                        gw_marker_set_enabled(primary_marker, TRUE);
-
-                        gtk_adjustment_set_value(GTK_ADJUSTMENT(GLOBALS->wave_hslider),
-                                                 GLOBALS->tims.timecache = GLOBALS->tims.start);
-
-                        g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider), "changed");
-                        g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider),
-                                              "value_changed");
-                        scrolled = 1;
-                    }
-                x = GLOBALS->wavewidth - 1;
-            }
-        } else if ((state & GDK_BUTTON2_MASK) && gw_marker_is_enabled(baseline_marker)) {
-            button_motion_common(x, y, 0, -1); /* neg one says don't clear tims.baseline */
-        }
-
-        pixstep = ((gdouble)GLOBALS->nsperframe) / ((gdouble)GLOBALS->pixelsperframe);
-        newcurr = GLOBALS->tims.start + (offset = x * pixstep);
-        if ((offset - ((int)offset)) > 0.5) /* round to nearest integer ns */
-        {
-            newcurr++;
-        }
-
-        if (newcurr > GLOBALS->tims.last)
-            newcurr = GLOBALS->tims.last;
-
-        if (newcurr != GLOBALS->prevtim_wavewindow_c_1) {
-            update_currenttime(time_trunc(newcurr));
-            GLOBALS->prevtim_wavewindow_c_1 = newcurr;
-        }
-
-        if (state & bmask[GLOBALS->in_button_press_wavewindow_c_1]) {
-            button_motion_common(x, y, 0, 0);
-        }
-
-        /* warp selected signals if CTRL is pressed */
+    /* warp selected signals if CTRL is pressed */
 #ifdef MAC_INTEGRATION
-        if ((event->state & GDK_MOD2_MASK) && (state & GDK_BUTTON1_MASK))
+    if ((state & GDK_ALT_MASK) && (state & GDK_BUTTON1_MASK))
 #else
-        if ((event->state & GDK_CONTROL_MASK) && (state & GDK_BUTTON1_MASK))
+    if ((state & GDK_CONTROL_MASK) && (state & GDK_BUTTON1_MASK))
 #endif
-        {
-            int warp = 0;
-            GwTrace *t = (GLOBALS->use_gestures > 0) ? NULL : GLOBALS->traces.first;
-            GwTime gt, delta;
+    {
+        int warp = 0;
+        GwTrace *t = (GLOBALS->use_gestures > 0) ? NULL : GLOBALS->traces.first;
+        GwTime gt, delta;
 
-            while (t) {
-                if (t->flags & TR_HIGHLIGHT) {
-                    warp++;
+        while (t) {
+            if (t->flags & TR_HIGHLIGHT) {
+                warp++;
 
-                    if (!t->shift_drag_valid) {
-                        t->shift_drag = t->shift;
-                        t->shift_drag_valid = 1;
-                    }
-
-                    gt = t->shift_drag + (gw_marker_get_position(primary_marker) -
-                                          gw_marker_get_position(ghost_marker));
-
-                    if (gt < 0) {
-                        delta = GLOBALS->tims.first - GLOBALS->tims.last;
-                        if (gt < delta)
-                            gt = delta;
-                    } else if (gt > 0) {
-                        delta = GLOBALS->tims.last - GLOBALS->tims.first;
-                        if (gt > delta)
-                            gt = delta;
-                    }
-                    t->shift = gt;
+                if (!t->shift_drag_valid) {
+                    t->shift_drag = t->shift;
+                    t->shift_drag_valid = 1;
                 }
 
-                t = t->t_next;
+                gt = t->shift_drag +
+                     (gw_marker_get_position(primary_marker) - gw_marker_get_position(ghost_marker));
+
+                if (gt < 0) {
+                    delta = GLOBALS->tims.first - GLOBALS->tims.last;
+                    if (gt < delta)
+                        gt = delta;
+                } else if (gt > 0) {
+                    delta = GLOBALS->tims.last - GLOBALS->tims.first;
+                    if (gt > delta)
+                        gt = delta;
+                }
+                t->shift = gt;
             }
 
-            if (warp) {
-                /* commented out to reduce on visual noise...
+            t = t->t_next;
+        }
 
-                                        GLOBALS->signalwindow_width_dirty = 1;
-                                        MaxSignalLength(  );
+        if (warp) {
+            /* commented out to reduce on visual noise...
 
-                ...commented out to reduce on visual noise */
+                                    GLOBALS->signalwindow_width_dirty = 1;
+                                    MaxSignalLength(  );
 
-                gw_signal_list_force_redraw(GW_SIGNAL_LIST(GLOBALS->signalarea));
-                gw_wave_view_force_redraw(GW_WAVE_VIEW(GLOBALS->wavearea));
+            ...commented out to reduce on visual noise */
+
+            gw_signal_list_force_redraw(GW_SIGNAL_LIST(GLOBALS->signalarea));
+            gw_wave_view_force_redraw(GW_WAVE_VIEW(GLOBALS->wavearea));
+        }
+    }
+
+    if (scrolled) {
+        if (GLOBALS->in_button_press_wavewindow_c_1 && GLOBALS->wave_scrolling) {
+            wavearea_edge_x = raw_x;
+            wavearea_edge_y = y;
+            wavearea_edge_state = state;
+            wavearea_edge_context = GLOBALS;
+            if (!wavearea_edge_timer) {
+                wavearea_edge_timer = g_timeout_add(30, wavearea_edge_scroll_tick, NULL);
             }
         }
+    } else if (wavearea_edge_timer && (!wavearea_drag_active)) {
+        wavearea_stop_edge_scroll();
+    }
 
-        if (scrolled) /* make sure counters up top update.. */
-        {
-            gtk_events_pending_gtk_main_iteration();
-        }
+    return scrolled;
+}
 
-        WAVE_GDK_GET_POINTER(event->window, &x, &y, &xi, &yi, &state);
-        WAVE_GDK_GET_POINTER_COPY;
+static void wavearea_motion_event(GtkEventControllerMotion *controller,
+                                  gdouble x,
+                                  gdouble y,
+                                  gpointer user_data)
+{
+    GdkModifierType state;
 
-    } while ((scrolled) && (state & bmask[GLOBALS->in_button_press_wavewindow_c_1]));
+    (void)user_data;
 
-    return (TRUE);
+    wavearea_pointer_x = x;
+    wavearea_pointer_y = y;
+
+    if (wavearea_drag_active) {
+        return;
+    }
+
+    state = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller));
+    motion_notify_common(x, y, state);
 }
 
 static void alternate_y_scroll(int delta)
@@ -810,48 +872,83 @@ void alt_zoom_in(GtkWidget *text, gpointer data)
     }
 }
 
-static gint scroll_event(GtkWidget *widget, GdkEventScroll *event)
-{
-    (void)widget;
+static gdouble wavearea_scroll_accum = 0.0;
 
-    GtkAllocation allocation;
-    gtk_widget_get_allocation(GLOBALS->signalarea, &allocation);
+static gboolean scroll_event(GtkEventControllerScroll *controller,
+                             gdouble delta_x,
+                             gdouble delta_y,
+                             gpointer user_data)
+{
+    GdkModifierType state;
+    GdkScrollUnit unit;
+    gint steps = 0;
+    gint i;
+
+    (void)delta_x;
+    (void)user_data;
 
     DEBUG(printf("Mouse Scroll Event\n"));
 
-#ifdef MAC_INTEGRATION
-    if (event->state & GDK_MOD2_MASK)
-#else
-    if (event->state & GDK_CONTROL_MASK)
-#endif
-    {
-        /* CTRL+wheel - zoom in/out around current mouse cursor position */
-        if (event->direction == GDK_SCROLL_UP)
-            alt_zoom_in(NULL, 0);
-        else if (event->direction == GDK_SCROLL_DOWN)
-            alt_zoom_out(NULL, 0);
-    } else if (event->state & GDK_MOD1_MASK) {
-        /* ALT+wheel - edge left/right mode */
-        if (event->direction == GDK_SCROLL_UP)
-            service_left_edge(NULL, 0);
-        else if (event->direction == GDK_SCROLL_DOWN)
-            service_right_edge(NULL, 0);
+    unit = gtk_event_controller_scroll_get_unit(controller);
+
+    if ((unit == GDK_SCROLL_UNIT_SURFACE) || (unit == GDK_SCROLL_UNIT_WHEEL)) {
+        /* Smooth devices send many small deltas, classic wheels send one per
+         * detent.  Accumulate so that one logical step is performed per wheel
+         * notch and per surface-pixel threshold for touchpads. */
+        wavearea_scroll_accum += delta_y;
+
+        if (fabs(wavearea_scroll_accum) < 1.0) {
+            return GDK_EVENT_STOP;
+        }
+
+        steps = (gint)wavearea_scroll_accum;
+        wavearea_scroll_accum -= steps;
+        steps = CLAMP(steps, -3, 3);
     } else {
-        /* wheel alone - scroll part of a page along */
-        if (event->direction == GDK_SCROLL_UP)
-            alt_move_left((event->state & GDK_SHIFT_MASK) != 0); /* finer scroll if shift */
-        else if (event->direction == GDK_SCROLL_DOWN)
-            alt_move_right((event->state & GDK_SHIFT_MASK) != 0); /* finer scroll if shift */
+        wavearea_scroll_accum = 0.0;
+        steps = (delta_y > 0.0) ? 1 : ((delta_y < 0.0) ? -1 : 0);
     }
 
-    return (TRUE);
+    if (!steps) {
+        return GDK_EVENT_STOP;
+    }
+
+    state = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller));
+
+    for (i = 0; i < ABS(steps); i++) {
+        gboolean up = steps < 0;
+
+        if (state & GDK_CONTROL_MASK) {
+            /* CTRL+wheel - zoom in/out around current mouse cursor position */
+            if (up) {
+                alt_zoom_in(NULL, 0);
+            } else {
+                alt_zoom_out(NULL, 0);
+            }
+        } else if (state & GDK_ALT_MASK) {
+            /* ALT+wheel - edge left/right mode */
+            if (up) {
+                service_left_edge(NULL, 0);
+            } else {
+                service_right_edge(NULL, 0);
+            }
+        } else {
+            /* wheel alone - scroll part of a page along */
+            if (up) {
+                alt_move_left((state & GDK_SHIFT_MASK) != 0); /* finer scroll if shift */
+            } else {
+                alt_move_right((state & GDK_SHIFT_MASK) != 0); /* finer scroll if shift */
+            }
+        }
+    }
+
+    return GDK_EVENT_STOP;
 }
 
-static gint button_press_event(GtkWidget *widget, GdkEventButton *event)
+static void button_press_common(gdouble x, gdouble y, guint button, GdkModifierType state)
 {
-    if ((event->button == 1) ||
-        ((event->button == 3) && (!GLOBALS->in_button_press_wavewindow_c_1))) {
-        GLOBALS->in_button_press_wavewindow_c_1 = event->button;
+    if ((button == 1) || ((button == 3) && (!GLOBALS->in_button_press_wavewindow_c_1))) {
+        GLOBALS->in_button_press_wavewindow_c_1 = button;
 
         DEBUG(printf("Button Press Event\n"));
 
@@ -860,38 +957,13 @@ static gint button_press_event(GtkWidget *widget, GdkEventButton *event)
                                        ? gw_marker_get_position(primary_marker)
                                        : -1; // TODO: don't use sentinel value
 
-        button_motion_common(event->x, event->y, 1, 0);
+        button_motion_common(x, y, 1, 0);
         GLOBALS->tims.timecache = GLOBALS->tims.start;
 
-#ifdef WAVE_ALLOW_GTK3_SEAT_VS_POINTER_GRAB_UNGRAB
-        GdkDisplay *display = gdk_display_get_default();
-        GdkSeat *seat = gdk_display_get_default_seat(display);
-        gdk_seat_grab(seat,
-                      gtk_widget_get_window(widget),
-                      GDK_SEAT_CAPABILITY_ALL_POINTING,
-                      FALSE,
-                      NULL,
-                      (GLOBALS->use_gestures > 0)
-                          ? NULL
-                          : (GdkEvent *)event, /* GdkEvent is a union with type as 1st element */
-                      NULL,
-                      NULL);
-#else
-        gdk_pointer_grab(
-            gtk_widget_get_window(widget),
-            FALSE,
-            m_bmask[GLOBALS->in_button_press_wavewindow_c_1] | /* key up on motion for button
-                                                                  pressed ONLY */
-                GDK_POINTER_MOTION_HINT_MASK | GDK_BUTTON_RELEASE_MASK,
-            NULL,
-            NULL,
-            event->time);
-#endif
-
 #ifdef MAC_INTEGRATION
-        if ((event->state & GDK_MOD2_MASK) && (event->button == 1))
+        if ((state & GDK_ALT_MASK) && (button == 1))
 #else
-        if ((event->state & GDK_CONTROL_MASK) && (event->button == 1))
+        if ((state & GDK_CONTROL_MASK) && (button == 1))
 #endif
         {
             GwTrace *t = (GLOBALS->use_gestures > 0) ? NULL : GLOBALS->traces.first;
@@ -904,37 +976,33 @@ static gint button_press_event(GtkWidget *widget, GdkEventButton *event)
                 t = t->t_next;
             }
         }
-    } else if (event->button == 2) {
+    } else if (button == 2) {
         if (!GLOBALS->button2_debounce_flag) {
             GLOBALS->button2_debounce_flag = 1; /* cleared by mouseover_timer() interrupt */
-            button_motion_common(event->x, event->y, 1, 1);
+            button_motion_common(x, y, 1, 1);
         }
     }
-
-    return (TRUE);
 }
 
-static gint button_release_event(GtkWidget *widget, GdkEventButton *event)
+static void button_release_common(gdouble x, gdouble y, guint button, GdkModifierType state)
 {
-    (void)widget;
-
     GwMarker *primary_marker = gw_project_get_primary_marker(GLOBALS->project);
     GwMarker *ghost_marker = gw_project_get_ghost_marker(GLOBALS->project);
 
-    if ((event->button) && (event->button == GLOBALS->in_button_press_wavewindow_c_1)) {
+    if ((button) && (button == GLOBALS->in_button_press_wavewindow_c_1)) {
         GLOBALS->in_button_press_wavewindow_c_1 = 0;
 
         DEBUG(printf("Button Release Event\n"));
-        button_motion_common(event->x, event->y, 1, 0);
+        button_motion_common(x, y, 1, 0);
 
         /* warp selected signals if CTRL is pressed */
-        if (event->button == 1) {
+        if (button == 1) {
             int warp = 0;
             GwTrace *t = (GLOBALS->use_gestures > 0) ? NULL : GLOBALS->traces.first;
 #ifdef MAC_INTEGRATION
-            if (event->state & GDK_MOD2_MASK)
+            if (state & GDK_ALT_MASK)
 #else
-            if (event->state & GDK_CONTROL_MASK)
+            if (state & GDK_CONTROL_MASK)
 #endif
             {
                 GwTime gt, delta;
@@ -984,9 +1052,7 @@ static gint button_release_event(GtkWidget *widget, GdkEventButton *event)
 
         GLOBALS->tims.timecache = GLOBALS->tims.start;
 
-        XXX_gdk_pointer_ungrab(event->time);
-
-        if (event->button == 3) /* oh yeah, dragzoooooooom! */
+        if (button == 3) /* oh yeah, dragzoooooooom! */
         {
             GwTime primary_pos = gw_marker_is_enabled(primary_marker)
                                      ? gw_marker_get_position(primary_marker)
@@ -1010,7 +1076,7 @@ static gint button_release_event(GtkWidget *widget, GdkEventButton *event)
         gw_signal_list_force_redraw(GW_SIGNAL_LIST(GLOBALS->signalarea));
     }
 
-    return (TRUE);
+    wavearea_stop_edge_scroll();
 }
 
 #ifdef WAVE_ALLOW_GTK3_GESTURE_EVENT
@@ -1024,16 +1090,26 @@ static void wavearea_zero_out_swipe_velocity(void)
     }
 }
 
-void wavearea_pressed_event(GtkGestureMultiPress *gesture,
+static guint wavearea_gesture_button(GtkGesture *gesture)
+{
+    guint button = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture));
+    return button ? button : 1; /* touch sequences report no button */
+}
+
+static GdkModifierType wavearea_gesture_state(GtkGesture *gesture)
+{
+    return gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture));
+}
+
+void wavearea_pressed_event(GtkGestureClick *gesture,
                             gint n_press,
                             gdouble x,
                             gdouble y,
                             gpointer user_data)
 {
-    (void)gesture;
-    (void)n_press;
+    guint button;
+
     (void)user_data;
-    GdkEventButton ev;
 
     if (gesture_filter_cnt) {
         return;
@@ -1041,54 +1117,40 @@ void wavearea_pressed_event(GtkGestureMultiPress *gesture,
 
     wavearea_zero_out_swipe_velocity();
 
-    memset(&ev, 0, sizeof(GdkEventButton));
-    ev.button = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture));
-    ev.x = x;
-    ev.y = y;
+    button = wavearea_gesture_button(GTK_GESTURE(gesture));
 
-    if ((n_press != 2) || (ev.button != 1)) {
-        button_press_event(GLOBALS->wavearea, &ev);
+    if ((n_press != 2) || (button != 1)) {
+        button_press_common(x, y, button, wavearea_gesture_state(GTK_GESTURE(gesture)));
     } else {
         delete_unnamed_marker(NULL, 0, NULL); /* double click gesture deletes primary marker */
     }
 }
 
-void wavearea_released_event(GtkGestureMultiPress *gesture,
+void wavearea_released_event(GtkGestureClick *gesture,
                              gint n_press,
                              gdouble x,
                              gdouble y,
                              gpointer user_data)
 {
-    (void)gesture;
     (void)n_press;
     (void)user_data;
-    GdkEventButton ev;
 
-    memset(&ev, 0, sizeof(GdkEventButton));
-    ev.button = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture));
-    ev.x = x;
-    ev.y = y;
-
-    button_release_event(GLOBALS->wavearea, &ev);
+    button_release_common(x,
+                          y,
+                          wavearea_gesture_button(GTK_GESTURE(gesture)),
+                          wavearea_gesture_state(GTK_GESTURE(gesture)));
 }
 
-void wavearea_long_pressed_event(GtkGestureMultiPress *gesture,
+void wavearea_long_pressed_event(GtkGestureLongPress *gesture,
                                  gdouble x,
                                  gdouble y,
                                  gpointer user_data)
 {
-    (void)gesture;
     (void)user_data;
-    GdkEventButton ev;
 
     wavearea_zero_out_swipe_velocity();
 
-    memset(&ev, 0, sizeof(GdkEventButton));
-    ev.button = 2;
-    ev.x = x;
-    ev.y = y;
-
-    button_press_event(GLOBALS->wavearea, &ev);
+    button_press_common(x, y, 2, wavearea_gesture_state(GTK_GESTURE(gesture)));
 }
 
 void wavearea_drag_begin_event(GtkGestureDrag *gesture,
@@ -1096,7 +1158,6 @@ void wavearea_drag_begin_event(GtkGestureDrag *gesture,
                                gdouble start_y,
                                gpointer user_data)
 {
-    (void)gesture;
     (void)user_data;
 
     GLOBALS->wavearea_drag_start_x = start_x;
@@ -1106,6 +1167,12 @@ void wavearea_drag_begin_event(GtkGestureDrag *gesture,
         GLOBALS->wavearea_drag_start_x = GLOBALS->wavearea_drag_start_y = -1.0;
         return;
     }
+
+    wavearea_drag_active = TRUE;
+    wavearea_drag_state = wavearea_gesture_state(GTK_GESTURE(gesture));
+    wavearea_pointer_x = start_x;
+    wavearea_pointer_y = start_y;
+    wavearea_stop_edge_scroll();
 }
 
 void wavearea_drag_update_event(GtkGestureDrag *gesture,
@@ -1113,9 +1180,11 @@ void wavearea_drag_update_event(GtkGestureDrag *gesture,
                                 gdouble offset_y,
                                 gpointer user_data)
 {
-    (void)gesture;
+    GdkModifierType state;
+    guint button;
+    gdouble x, y;
+
     (void)user_data;
-    GdkEventMotion ev;
 
     if (GLOBALS->wavearea_drag_start_x < 0.0)
         return;
@@ -1128,22 +1197,28 @@ void wavearea_drag_update_event(GtkGestureDrag *gesture,
     }
 #endif
 
-    memset(&ev, 0, sizeof(GdkEventMotion));
-    ev.is_hint = 0;
-#ifdef WAVE_ALLOW_GTK3_GESTURE_MIDDLE_RIGHT_BUTTON
-    ev.state = (gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture)) == 3)
-                   ? GDK_BUTTON3_MASK
-                   : GDK_BUTTON1_MASK;
-#else
-    ev.state = GDK_BUTTON1_MASK;
-#endif
-    ev.x = GLOBALS->wavearea_drag_start_x + offset_x;
-    ev.y = GLOBALS->wavearea_drag_start_y + offset_y;
-    ev.window = gtk_widget_get_window(GLOBALS->wavearea);
+    button = wavearea_gesture_button(GTK_GESTURE(gesture));
+    state = wavearea_gesture_state(GTK_GESTURE(gesture));
+
+    if (button == 3) {
+        state |= GDK_BUTTON3_MASK;
+    } else if (button == 2) {
+        state |= GDK_BUTTON2_MASK;
+    } else {
+        state |= GDK_BUTTON1_MASK;
+    }
+
+    x = GLOBALS->wavearea_drag_start_x + offset_x;
+    y = GLOBALS->wavearea_drag_start_y + offset_y;
+
+    wavearea_pointer_x = x;
+    wavearea_pointer_y = y;
 
     GLOBALS->wavearea_drag_active = 1;
 
-    motion_notify_event(GLOBALS->wavearea, &ev);
+    wavearea_drag_state = state;
+
+    motion_notify_common(x, y, state);
 
 #ifdef GDK_WINDOWING_WAYLAND
     if (GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default()))
@@ -1156,8 +1231,30 @@ void wavearea_drag_end_event(GtkGestureDrag *gesture,
                              gdouble offset_y,
                              gpointer user_data)
 {
+    guint button = wavearea_gesture_button(GTK_GESTURE(gesture));
+    gdouble x = GLOBALS->wavearea_drag_start_x + offset_x;
+    gdouble y = GLOBALS->wavearea_drag_start_y + offset_y;
+    GdkModifierType state;
+
     wavearea_drag_update_event(gesture, offset_x, offset_y, user_data);
     GLOBALS->wavearea_drag_active = 0;
+    wavearea_drag_active = FALSE;
+    wavearea_stop_edge_scroll();
+
+    state = wavearea_gesture_state(GTK_GESTURE(gesture));
+    if ((state == 0) && (wavearea_drag_state != 0)) {
+        /* The current event may already be gone by the time the drag ends;
+         * keep the modifiers from the last drag update so Ctrl-drag warps are
+         * still committed instead of being reverted. */
+        state = wavearea_drag_state;
+    }
+
+    /* If the click gesture was cancelled by the drag, it never emitted its
+     * release signal, so finish the interaction here.  button_release_common
+     * is a no-op when a click already released the button. */
+    if (button && (GLOBALS->in_button_press_wavewindow_c_1 == button)) {
+        button_release_common(x, y, button, state);
+    }
 }
 #endif
 
@@ -1583,19 +1680,10 @@ static gboolean wavearea_swipe_tick(GtkWidget *widget,
         }
     }
 
-    GdkWindow *gw = gtk_widget_get_window(GLOBALS->wavearea);
-
-    if (gw) {
-        gdouble x = 0, pixstep, offset;
+    {
+        gdouble x = wavearea_pointer_x;
+        gdouble pixstep, offset;
         GwTime newcurr = 0;
-        GdkModifierType state = 0;
-        gint xi = 0, yi = 0;
-
-        int dummy_x, dummy_y;
-        get_window_xypos(&dummy_x, &dummy_y);
-
-        WAVE_GDK_GET_POINTER(gtk_widget_get_window(GLOBALS->wavearea), &x, &y, &xi, &yi, &state);
-        WAVE_GDK_GET_POINTER_COPY_XONLY;
 
         if ((x >= 0) && (x < GLOBALS->wavewidth)) {
             pixstep = ((gdouble)GLOBALS->nsperframe) / ((gdouble)GLOBALS->pixelsperframe);
@@ -1620,14 +1708,16 @@ static gboolean wavearea_swipe_tick(GtkWidget *widget,
 
 #endif
 
+static void wavearea_destroyed(GtkWidget *widget, gpointer user_data)
+{
+    (void)widget;
+    (void)user_data;
+
+    wavearea_stop_edge_scroll();
+}
+
 GtkWidget *create_wavewindow(void)
 {
-#ifdef WAVE_GTK3_SIZE_ALLOCATE_WORKAROUND_DEPRECATED_API
-    /* this removes the warning generated from XXX_gtk_table_attach() on
-     * GLOBALS->vscroll_wavewindow_c_1 below */
-    gtk_container_set_resize_mode(GTK_CONTAINER(table), GTK_RESIZE_IMMEDIATE);
-#endif
-
     GLOBALS->wavearea = gw_wave_view_new();
     gtk_widget_set_hexpand(GLOBALS->wavearea, TRUE);
     gtk_widget_set_vexpand(GLOBALS->wavearea, TRUE);
@@ -1645,12 +1735,12 @@ GtkWidget *create_wavewindow(void)
                              GLOBALS->wavearea);
 #endif
 
-#ifdef WAVE_ALLOW_GTK3_GESTURE_EVENT
     if (GLOBALS->use_gestures < 0) /* <0 means "maybe (if available, enable)" */
     {
         GdkDisplay *display = gdk_display_get_default();
-        GdkSeat *seat = gdk_display_get_default_seat(display);
-        GdkSeatCapabilities gsc = gdk_seat_get_capabilities(seat);
+        GdkSeat *seat = display ? gdk_display_get_default_seat(display) : NULL;
+        GdkSeatCapabilities gsc = seat ? gdk_seat_get_capabilities(seat) : 0;
+
         if (gsc & GDK_SEAT_CAPABILITY_TOUCH) {
             printf("GTKWAVE | Touch screen detected, enabling gestures.\n");
             GLOBALS->use_gestures = 1;
@@ -1659,12 +1749,63 @@ GtkWidget *create_wavewindow(void)
         }
     }
 
+    GtkWidget *wavearea = GLOBALS->wavearea;
+
+    /* Button 0 makes the gesture report presses for every mouse button (and
+     * for touch sequences). */
+    GtkGesture *click_gesture = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click_gesture), 0);
+    gtkwave_signal_connect(click_gesture,
+                           "pressed",
+                           G_CALLBACK(wavearea_pressed_event),
+                           NULL);
+    gtkwave_signal_connect(click_gesture,
+                           "released",
+                           G_CALLBACK(wavearea_released_event),
+                           NULL);
+    gtk_widget_add_controller(wavearea, GTK_EVENT_CONTROLLER(click_gesture));
+
+    /* The drag gesture keeps receiving updates when the pointer leaves the
+     * widget, which the motion controller cannot do in GTK4. */
+    GtkGesture *drag_gesture = gtk_gesture_drag_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(drag_gesture), 0);
+    gtkwave_signal_connect(drag_gesture,
+                           "drag-begin",
+                           G_CALLBACK(wavearea_drag_begin_event),
+                           NULL);
+    gtkwave_signal_connect(drag_gesture,
+                           "drag-update",
+                           G_CALLBACK(wavearea_drag_update_event),
+                           NULL);
+    gtkwave_signal_connect(drag_gesture,
+                           "drag-end",
+                           G_CALLBACK(wavearea_drag_end_event),
+                           NULL);
+    gtk_widget_add_controller(wavearea, GTK_EVENT_CONTROLLER(drag_gesture));
+
+    if (!GLOBALS->use_gestures) {
+        /* Hover motion (current time display, mouseover).  Capture phase keeps
+         * this controller receiving events even when another gesture has
+         * claimed the sequence during a drag. */
+        GtkEventController *motion_controller = gtk_event_controller_motion_new();
+        gtk_event_controller_set_propagation_phase(motion_controller, GTK_PHASE_CAPTURE);
+        gtkwave_signal_connect(motion_controller,
+                               "motion",
+                               G_CALLBACK(wavearea_motion_event),
+                               NULL);
+        gtk_widget_add_controller(wavearea, motion_controller);
+    }
+
+    GtkEventController *scroll_controller =
+        gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
+    gtkwave_signal_connect(scroll_controller, "scroll", G_CALLBACK(scroll_event), NULL);
+    gtk_widget_add_controller(wavearea, scroll_controller);
+
     if (GLOBALS->use_gestures) {
-        /* so far is mutually exclusive with existing motion/button action below */
         GtkGesture *gs;
 
         GLOBALS->wavearea_gesture_initial_zoom = GLOBALS->tims.zoom;
-        gs = gtk_gesture_zoom_new(GLOBALS->wavearea);
+        gs = gtk_gesture_zoom_new();
         gtkwave_signal_connect(gs, "begin", G_CALLBACK(wavearea_zoom_begin_event), gs);
         gtkwave_signal_connect(gs, "end", G_CALLBACK(wavearea_zoom_end_event), gs);
 #ifdef WAVE_GTK3_GESTURE_ZOOM_USES_GTK_PHASE_CAPTURE
@@ -1676,26 +1817,13 @@ GtkWidget *create_wavewindow(void)
                                G_CALLBACK(wavearea_zoom_scale_changed_event),
                                gs);
 #endif
+        gtk_widget_add_controller(wavearea, GTK_EVENT_CONTROLLER(gs));
 
-        gs = gtk_gesture_multi_press_new(GLOBALS->wavearea);
-        gtkwave_signal_connect(gs, "pressed", G_CALLBACK(wavearea_pressed_event), NULL);
-        gtkwave_signal_connect(gs, "released", G_CALLBACK(wavearea_released_event), NULL);
-#ifdef WAVE_ALLOW_GTK3_GESTURE_MIDDLE_RIGHT_BUTTON
-        gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(gs), 0);
-#endif
-
-        gs = gtk_gesture_long_press_new(GLOBALS->wavearea);
+        gs = gtk_gesture_long_press_new();
         gtkwave_signal_connect(gs, "pressed", G_CALLBACK(wavearea_long_pressed_event), NULL);
+        gtk_widget_add_controller(wavearea, GTK_EVENT_CONTROLLER(gs));
 
-        gs = gtk_gesture_drag_new(GLOBALS->wavearea);
-        gtkwave_signal_connect(gs, "drag_begin", G_CALLBACK(wavearea_drag_begin_event), NULL);
-        gtkwave_signal_connect(gs, "drag_update", G_CALLBACK(wavearea_drag_update_event), NULL);
-        gtkwave_signal_connect(gs, "drag_end", G_CALLBACK(wavearea_drag_end_event), NULL);
-#ifdef WAVE_ALLOW_GTK3_GESTURE_MIDDLE_RIGHT_BUTTON
-        gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(gs), 0);
-#endif
-
-        GLOBALS->wavearea_gesture_swipe = gtk_gesture_swipe_new(GLOBALS->wavearea);
+        GLOBALS->wavearea_gesture_swipe = gtk_gesture_swipe_new();
         gtkwave_signal_connect(GLOBALS->wavearea_gesture_swipe,
                                "swipe",
                                G_CALLBACK(wavearea_swipe_event),
@@ -1704,29 +1832,18 @@ GtkWidget *create_wavewindow(void)
                                "update",
                                G_CALLBACK(wavearea_swipe_update_event),
                                GLOBALS);
+        gtk_widget_add_controller(wavearea,
+                                  GTK_EVENT_CONTROLLER(GLOBALS->wavearea_gesture_swipe));
+
         gtk_widget_add_tick_callback(GTK_WIDGET(GLOBALS->wavearea),
                                      wavearea_swipe_tick,
                                      NULL,
                                      NULL);
-    } else
-#endif
-    {
-        gtkwave_signal_connect(GLOBALS->wavearea,
-                               "motion_notify_event",
-                               G_CALLBACK(motion_notify_event),
-                               NULL);
-        gtkwave_signal_connect(GLOBALS->wavearea,
-                               "button_press_event",
-                               G_CALLBACK(button_press_event),
-                               NULL);
-        gtkwave_signal_connect(GLOBALS->wavearea,
-                               "button_release_event",
-                               G_CALLBACK(button_release_event),
-                               NULL);
     }
 
-    gtkwave_signal_connect(GLOBALS->wavearea, "scroll_event", G_CALLBACK(scroll_event), NULL);
-    gtk_widget_set_can_focus(GTK_WIDGET(GLOBALS->wavearea), TRUE);
+    gtk_widget_set_focusable(GTK_WIDGET(GLOBALS->wavearea), TRUE);
+
+    gtkwave_signal_connect(wavearea, "destroy", G_CALLBACK(wavearea_destroyed), NULL);
 
     GtkAdjustment *vadj = gw_signal_list_get_vadjustment(GW_SIGNAL_LIST(GLOBALS->signalarea));
     gtkwave_signal_connect(vadj, "value_changed", G_CALLBACK(service_vslider), NULL);
@@ -1763,8 +1880,6 @@ GtkWidget *create_wavewindow(void)
                             GTK_POS_BOTTOM,
                             1,
                             1);
-
-    gtk_widget_show_all(grid);
 
     return grid;
 }
@@ -2050,9 +2165,6 @@ void MaxSignalLength_2(char dirty_kick)
             }
 
             if (GLOBALS->signalwindow) {
-                GtkAllocation allocation;
-                gtk_widget_get_allocation(GLOBALS->signalwindow, &allocation);
-
                 /* printf("VALUES: %d %d %d\n", GLOBALS->initial_signal_window_width,
                  * allocation.width, GLOBALS->max_signal_name_pixel_width); */
                 if (GLOBALS->first_unsized_signals && GLOBALS->max_signal_name_pixel_width != 0) {
@@ -2073,10 +2185,7 @@ void MaxSignalLength_2(char dirty_kick)
                 rs = GLOBALS->max_signal_name_pixel_width;
             }
 
-            GtkAllocation allocation;
-            gtk_widget_get_allocation(GLOBALS->signalwindow, &allocation);
-
-            oldusize = allocation.width;
+            oldusize = gtk_widget_get_width(GLOBALS->signalwindow);
             if ((oldusize != rs) ||
                 (dirty_kick)) { /* keep signalwindow from expanding arbitrarily large */
                 int wx, wy;

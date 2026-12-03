@@ -57,9 +57,10 @@ static struct font_engine_font_t *do_font_load(const char *name)
 
 static int setup_fonts(void)
 {
-    GdkScreen *fonts_screen = gdk_screen_get_default();
-
-    GLOBALS->fonts_context = gdk_pango_context_get_for_screen(fonts_screen);
+    /* GTK4 removes GdkScreen.  The default Pango font map is shared with GTK,
+     * so it respects the desktop font and DPI settings without a screen. */
+    GLOBALS->fonts_context =
+        pango_font_map_create_context(pango_cairo_font_map_get_default());
     GLOBALS->fonts_layout = pango_layout_new(GLOBALS->fonts_context);
 
     return 0;

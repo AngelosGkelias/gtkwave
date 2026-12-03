@@ -30,17 +30,15 @@ static void update_dual(void)
     GLOBALS->dual_ctx[GLOBALS->dual_id].use_new_times = 1;
 }
 
-gboolean configure_event(GtkWidget *widget, GdkEventConfigure *event)
+static void wave_view_configure(GwWaveView *self, gint width, gint height)
 {
-    (void)event;
+    (void)self;
 
-    if ((!widget) || (!gtk_widget_get_window(widget)))
-        return (TRUE);
+    if ((GLOBALS->wave_hslider == NULL) || (GLOBALS->notebook == NULL)) {
+        return;
+    }
 
-    GtkAllocation allocation;
-    gtk_widget_get_allocation(widget, &allocation);
-
-    DEBUG(printf("WaveWin Configure Event h: %d, w: %d\n", allocation.height, allocation.width));
+    DEBUG(printf("WaveWin Configure Event h: %d, w: %d\n", height, width));
 
     if (GLOBALS->timestart_from_savefile_valid) {
         gfloat pageinc = (gfloat)(((gdouble)GLOBALS->wavewidth) * GLOBALS->nspx);
@@ -74,21 +72,6 @@ gboolean configure_event(GtkWidget *widget, GdkEventConfigure *event)
     }
 
     /* tims.timecache=tims.laststart; */
-    return (TRUE);
-}
-
-static gboolean gw_wave_view_configure_event(GtkWidget *widget, GdkEventConfigure *event)
-{
-    gint page_num = gtk_notebook_get_current_page(GTK_NOTEBOOK(GLOBALS->notebook));
-    struct Global *g_old = GLOBALS;
-
-    set_GLOBALS((*GLOBALS->contexts)[page_num]);
-
-    configure_event(widget, event);
-
-    set_GLOBALS(g_old);
-
-    return FALSE;
 }
 
 static void draw_marker(GwWaveView *self, cairo_t *cr, GwWaveformColors *colors)
@@ -444,7 +427,7 @@ static void rendertimes(GwWaveView *self, cairo_t *cr, GwWaveformColors *colors)
 
 static void rendertimebar(GwWaveView *self, cairo_t *cr, GwWaveformColors *colors)
 {
-    gint width = gtk_widget_get_allocated_width(GTK_WIDGET(self));
+    gint width = gtk_widget_get_width(GTK_WIDGET(self));
 
     XXX_gdk_draw_rectangle(cr, colors->timebar_background, TRUE, 0, -1, width, GLOBALS->fontheight);
     rendertimes(self, cr, colors);
@@ -502,12 +485,45 @@ typedef struct
     GwWaveView *widget;
     cairo_t *cr;
     GwColor color;
+    GwColor locked_color;
+    GwMarker *locked_marker;
+    gboolean only_locked;
 } DrawNamedMarkerData;
+
+/* Small padlock badge drawn just below the ruler.  It deliberately lives in
+ * the waveform overlay rather than behind the marker name so it cannot cover
+ * labels belonging to neighbouring named markers. */
+static void draw_locked_marker_badge(cairo_t *cr, const GwColor *color, gint x)
+{
+    const gdouble top = GLOBALS->fontheight + 2.0;
+    const gdouble width = 8.0;
+    const gdouble height = 7.0;
+
+    cairo_save(cr);
+    cairo_new_path(cr);
+    cairo_set_source_rgba(cr, color->r, color->g, color->b, color->a);
+    cairo_set_line_width(cr, 1.0);
+
+    /* Shackle. */
+    cairo_arc(cr, x, top + 2.5, 3.0, G_PI, 2.0 * G_PI);
+    cairo_stroke(cr);
+
+    /* Body. */
+    cairo_rectangle(cr, x - width / 2.0, top + 2.5, width, height);
+    cairo_fill(cr);
+
+    cairo_restore(cr);
+}
 
 static void draw_named_marker(gpointer data, gpointer user_data)
 {
     GwMarker *marker = data;
     DrawNamedMarkerData *draw_data = user_data;
+    gboolean locked = (marker == draw_data->locked_marker);
+
+    if (locked != draw_data->only_locked) {
+        return;
+    }
 
     if (!gw_marker_is_enabled(marker)) {
         return;
@@ -521,26 +537,37 @@ static void draw_named_marker(gpointer data, gpointer user_data)
     gdouble pixstep = GLOBALS->nsperframe / GLOBALS->pixelsperframe;
     gint x = (t - GLOBALS->tims.start) / pixstep; /* snap to integer */
 
-    if (x < 0 || x > gtk_widget_get_allocated_width(GTK_WIDGET(draw_data->widget))) {
+    if (x < 0 || x > gtk_widget_get_width(GTK_WIDGET(draw_data->widget))) {
         return;
     }
 
     cairo_t *cr = draw_data->cr;
+    const GwColor *color = locked ? &draw_data->locked_color : &draw_data->color;
 
     static const double DASHES[] = {5.0, 3.0};
-    cairo_set_dash(cr, DASHES, G_N_ELEMENTS(DASHES), 0.0);
+    if (locked) {
+        /* The locked marker is solid and uses the primary-marker palette so it
+         * stands apart from the dashed named markers. */
+        cairo_set_dash(cr, NULL, 0, 0.0);
+    } else {
+        cairo_set_dash(cr, DASHES, G_N_ELEMENTS(DASHES), 0.0);
+    }
 
-    XXX_gdk_draw_line(cr, draw_data->color, x, GLOBALS->fontheight - 1, x, GLOBALS->waveheight - 1);
-    cairo_set_dash(cr, DASHES, 0, 0);
+    XXX_gdk_draw_line(cr, *color, x, GLOBALS->fontheight - 1, x, GLOBALS->waveheight - 1);
+    cairo_set_dash(cr, NULL, 0, 0.0);
 
     const gchar *name = gw_marker_get_display_name(marker);
     gint text_width = font_engine_string_measure(GLOBALS->wavefont_smaller, name);
     XXX_font_engine_draw_string(cr,
                                 GLOBALS->wavefont_smaller,
-                                &draw_data->color,
+                                color,
                                 x - text_width / 2,
                                 GLOBALS->fontheight - 2,
                                 name);
+
+    if (locked) {
+        draw_locked_marker_badge(cr, color, x);
+    }
 
     // if ((!GLOBALS->marker_names[i]) || (!GLOBALS->marker_names[i][0])) {
     //     XXX_font_engine_draw_string(
@@ -577,36 +604,119 @@ static void draw_named_marker(gpointer data, gpointer user_data)
 
 static void draw_named_markers(GwWaveView *self, cairo_t *cr, GwWaveformColors *colors)
 {
-    (void)self;
+    GwNamedMarkers *markers = gw_project_get_named_markers(GLOBALS->project);
+    guint num_markers = gw_named_markers_get_number_of_markers(markers);
+    GwMarker *locked_marker = NULL;
+
+    if ((GLOBALS->named_marker_lock_idx >= 0) &&
+        ((guint)GLOBALS->named_marker_lock_idx < num_markers)) {
+        locked_marker =
+            gw_named_markers_get(markers, (guint)GLOBALS->named_marker_lock_idx);
+    }
 
     DrawNamedMarkerData data = {
         .widget = self,
         .cr = cr,
         .color = colors->marker_named,
+        .locked_color = colors->marker_primary,
+        .locked_marker = locked_marker,
+        .only_locked = FALSE,
     };
 
-    GwNamedMarkers *markers = gw_project_get_named_markers(GLOBALS->project);
+    /* Draw the locked marker last so its line and badge are not covered by
+     * another named marker that happens to sit at the same position. */
     gw_named_markers_foreach(markers, draw_named_marker, &data);
 
-    // TODO: draw locked marker on top
-    // if (GLOBALS->named_marker_lock_idx >= 0) {
-    //     render_individual_named_marker(cr,
-    //                                    GLOBALS->named_marker_lock_idx,
-    //                                    GLOBALS->rgb_gc.gc_umark_wavewindow_c_1,
-    //                                    1);
-    // }
+    if (locked_marker != NULL) {
+        data.only_locked = TRUE;
+        draw_named_marker(locked_marker, &data);
+    }
 }
 
-static gboolean gw_wave_view_draw(GtkWidget *widget, cairo_t *cr)
+/* Make sure the offscreen trace surface matches the widget geometry and the
+ * current scale factor.  The surface is kept in device pixels and has its
+ * device scale set, so drawing and compositing happen in logical widget
+ * coordinates while traces stay crisp on HiDPI displays. */
+static gboolean ensure_traces_surface(GwWaveView *self, gint width, gint height)
 {
-    GwWaveView *self = GW_WAVE_VIEW(widget);
+    gint scale;
+    gint device_width;
+    gint device_height;
+
+    if ((width < 1) || (height < 1)) {
+        return FALSE;
+    }
+
+    scale = gtk_widget_get_scale_factor(GTK_WIDGET(self));
+    if (scale < 1) {
+        scale = 1;
+    }
+
+    device_width = width * scale;
+    device_height = height * scale;
+
+    if ((self->traces_surface != NULL) && (self->surface_width == device_width) &&
+        (self->surface_height == device_height) && (self->surface_scale == scale)) {
+        return TRUE;
+    }
+
+    g_clear_pointer(&self->traces_surface, cairo_surface_destroy);
+
+    self->traces_surface =
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, device_width, device_height);
+
+    if (cairo_surface_status(self->traces_surface) != CAIRO_STATUS_SUCCESS) {
+        g_clear_pointer(&self->traces_surface, cairo_surface_destroy);
+        self->surface_width = 0;
+        self->surface_height = 0;
+        self->surface_scale = 0;
+        return FALSE;
+    }
+
+    cairo_surface_set_device_scale(self->traces_surface, scale, scale);
+
+    self->surface_width = device_width;
+    self->surface_height = device_height;
+    self->surface_scale = scale;
+    self->dirty = TRUE;
+
+    return TRUE;
+}
+
+static void gw_wave_view_draw(GtkDrawingArea *area,
+                              cairo_t *cr,
+                              int width,
+                              int height,
+                              gpointer user_data)
+{
+    GwWaveView *self = GW_WAVE_VIEW(area);
+    GwWaveformColors *colors;
+
+    (void)user_data;
+
+    if ((GLOBALS->notebook == NULL) || (GLOBALS->contexts == NULL)) {
+        return;
+    }
 
     gint page_num = gtk_notebook_get_current_page(GTK_NOTEBOOK(GLOBALS->notebook));
-    /* struct Global *g_old = GLOBALS; */
+
+    if ((page_num < 0) || (page_num >= gtk_notebook_get_n_pages(GTK_NOTEBOOK(GLOBALS->notebook)))) {
+        return;
+    }
 
     set_GLOBALS((*GLOBALS->contexts)[page_num]);
 
-    GwWaveformColors *colors = gw_color_theme_get_waveform_colors(GLOBALS->color_theme);
+    /* Keep the globals in sync with the drawing area for the active page. */
+    GLOBALS->wavewidth = width;
+    GLOBALS->waveheight = height;
+
+    if (GLOBALS->color_theme == NULL) {
+        cairo_set_source_rgb(cr, 0.0, 0.0, 0.0);
+        cairo_paint(cr);
+        return;
+    }
+
+    colors = gw_color_theme_get_waveform_colors(GLOBALS->color_theme);
 
     if (GLOBALS->project == NULL || GLOBALS->dump_file == NULL) {
         cairo_set_source_rgba(cr,
@@ -616,11 +726,26 @@ static gboolean gw_wave_view_draw(GtkWidget *widget, cairo_t *cr)
                             colors->background.a);
         cairo_paint(cr);
 
-        return FALSE;
+        return;
     }
 
     if (GLOBALS->black_and_white) {
         colors = gw_waveform_colors_new_black_and_white();
+    }
+
+    if (!ensure_traces_surface(self, width, height)) {
+        cairo_set_source_rgba(cr,
+                              colors->background.r,
+                              colors->background.g,
+                              colors->background.b,
+                              colors->background.a);
+        cairo_paint(cr);
+
+        if (GLOBALS->black_and_white) {
+            g_free(colors);
+        }
+
+        return;
     }
 
     if (self->dirty) {
@@ -687,62 +812,93 @@ static gboolean gw_wave_view_draw(GtkWidget *widget, cairo_t *cr)
     if (GLOBALS->black_and_white) {
         g_free(colors);
     }
-
-    return FALSE;
 }
 
-static void gw_wave_view_size_allocate(GtkWidget *widget, GtkAllocation *allocation)
+static void gw_wave_view_size_allocate(GtkWidget *widget, int width, int height, int baseline)
 {
     GwWaveView *self = GW_WAVE_VIEW(widget);
-    int scale;
+    gboolean switched = FALSE;
+    struct Global *g_old = GLOBALS;
 
-    gboolean size_changed =
-        GLOBALS->wavewidth != allocation->width || GLOBALS->waveheight != allocation->height;
+    GTK_WIDGET_CLASS(gw_wave_view_parent_class)->size_allocate(widget, width, height, baseline);
 
-    GLOBALS->wavewidth = allocation->width;
-    GLOBALS->waveheight = allocation->height;
-
-    /* Chain up after updating wavewidth and waveheight: GtkDrawingArea sends the
-     * configure event from its size_allocate, and configure_event() uses them,
-     * e.g. for the initial zoom fit. */
-    GTK_WIDGET_CLASS(gw_wave_view_parent_class)->size_allocate(widget, allocation);
-
-    if (!size_changed && self->traces_surface != NULL) {
+    if ((width < 1) || (height < 1)) {
         return;
     }
 
-    g_clear_pointer(&self->traces_surface, cairo_surface_destroy);
+    if ((GLOBALS->notebook != NULL) && (GLOBALS->contexts != NULL)) {
+        gint page_num = gtk_notebook_get_current_page(GTK_NOTEBOOK(GLOBALS->notebook));
 
-    scale = gtk_widget_get_scale_factor(widget);
+        if ((page_num >= 0) &&
+            (page_num < gtk_notebook_get_n_pages(GTK_NOTEBOOK(GLOBALS->notebook)))) {
+            set_GLOBALS((*GLOBALS->contexts)[page_num]);
+            switched = TRUE;
+        }
+    }
 
-    self->traces_surface = gdk_window_create_similar_image_surface(gtk_widget_get_window(widget),
-                                                                   CAIRO_FORMAT_ARGB32,
-                                                                   allocation->width * scale,
-                                                                   allocation->height * scale,
-                                                                   scale);
+    gboolean size_changed =
+        (GLOBALS->wavewidth != width) || (GLOBALS->waveheight != height);
 
-    self->dirty = TRUE;
+    GLOBALS->wavewidth = width;
+    GLOBALS->waveheight = height;
+
+    if (size_changed) {
+        /* The cached traces are tied to the old geometry.  Invalidate them
+         * here; they are recreated at the current scale factor by the next
+         * draw, which also covers scale-factor changes when the window is
+         * moved between monitors. */
+        g_clear_pointer(&self->traces_surface, cairo_surface_destroy);
+        self->surface_width = 0;
+        self->surface_height = 0;
+        self->surface_scale = 0;
+        self->dirty = TRUE;
+
+        wave_view_configure(self, width, height);
+
+        gtk_widget_queue_draw(widget);
+    }
+
+    if (switched) {
+        set_GLOBALS(g_old);
+    }
 }
 
 static void gw_wave_view_class_init(GwWaveViewClass *klass)
 {
     GtkWidgetClass *widget_class = GTK_WIDGET_CLASS(klass);
 
-    widget_class->configure_event = gw_wave_view_configure_event;
     widget_class->size_allocate = gw_wave_view_size_allocate;
-    widget_class->draw = gw_wave_view_draw;
+}
+
+static void gw_wave_view_scale_factor_changed(GObject *object,
+                                              GParamSpec *pspec,
+                                              gpointer user_data)
+{
+    GwWaveView *self = GW_WAVE_VIEW(object);
+
+    (void)pspec;
+    (void)user_data;
+
+    /* Moving the window between monitors with different scale factors must
+     * recreate the trace cache at the new resolution, otherwise the cached
+     * waveform would be resampled and look blurry. */
+    g_clear_pointer(&self->traces_surface, cairo_surface_destroy);
+    self->surface_width = 0;
+    self->surface_height = 0;
+    self->surface_scale = 0;
+    self->dirty = TRUE;
+
+    gtk_widget_queue_draw(GTK_WIDGET(self));
 }
 
 static void gw_wave_view_init(GwWaveView *self)
 {
-    gtk_widget_set_events(GTK_WIDGET(self),
-                          GDK_SCROLL_MASK | GDK_EXPOSURE_MASK | GDK_BUTTON_PRESS_MASK |
-                              GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK |
-                              GDK_POINTER_MOTION_HINT_MASK
-#ifdef WAVE_ALLOW_GTK3_GESTURE_EVENT
-                              | GDK_TOUCH_MASK | GDK_TABLET_PAD_MASK | GDK_TOUCHPAD_GESTURE_MASK
-#endif
-    );
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(self), gw_wave_view_draw, self, NULL);
+
+    g_signal_connect(self,
+                     "notify::scale-factor",
+                     G_CALLBACK(gw_wave_view_scale_factor_changed),
+                     NULL);
 
     self->dirty = TRUE;
 }

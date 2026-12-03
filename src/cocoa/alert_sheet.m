@@ -18,6 +18,11 @@
 @implementation NSAlert (SynchronousSheet)
 
 -(NSInteger) runModalSheetForWindow:(NSWindow *)aWindow {
+// A sheet needs a parent window; fall back to an app-modal alert otherwise.
+if (aWindow == nil) {
+return [self runModal];
+}
+
 // Set ourselves as the target for button clicks
 for (NSButton *button in [self buttons]) {
 [button setTarget:self];
@@ -39,28 +44,28 @@ return modalCode;
 }
 
 -(NSInteger) runModalSheet {
-return [self runModalSheetForWindow:[NSApp mainWindow]];
+return [self runModalSheetForWindow:[NSApp keyWindow] ?: [NSApp mainWindow]];
 }
 
 
 #pragma mark Private methods
 
 -(IBAction) BE_stopSynchronousSheet:(id)sender {
-// See which of the buttons was clicked
+// See which of the buttons was clicked.  The index is zero-based, so it
+// must not be compared against the NSAlertFirstButtonReturn (1000+) codes.
 NSUInteger clickedButtonIndex = [[self buttons] indexOfObject:sender];
 
-// Be consistent with Apple's documentation (see NSAlert's addButtonWithTitle) so that
-// the fourth button is numbered NSAlertThirdButtonReturn + 1, and so on
-//
-// TODO: handle case when alert created with alertWithMessageText:... where the buttons
-// have values NSAlertDefaultReturn, NSAlertAlternateReturn, ... instead (see also
-// the documentation for the runModal method)
+if (clickedButtonIndex == NSNotFound) {
+[NSApp stopModalWithCode:NSAlertFirstButtonReturn];
+return;
+}
+
 NSInteger modalCode = 0;
-if (clickedButtonIndex == NSAlertFirstButtonReturn)
+if (clickedButtonIndex == 0)
 modalCode = NSAlertFirstButtonReturn;
-else if (clickedButtonIndex == NSAlertSecondButtonReturn)
+else if (clickedButtonIndex == 1)
 modalCode = NSAlertSecondButtonReturn;
-else if (clickedButtonIndex == NSAlertThirdButtonReturn)
+else if (clickedButtonIndex == 2)
 modalCode = NSAlertThirdButtonReturn;
 else
 modalCode = NSAlertThirdButtonReturn + (clickedButtonIndex - 2);

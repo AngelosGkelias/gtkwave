@@ -43,8 +43,12 @@ for all notable changes.
     using Homebrew:
 
     ```shell
-    brew install desktop-file-utils shared-mime-info gobject-introspection gtk-mac-integration meson ninja pkg-config gtk+3 gtk4 json-glib
+    brew install desktop-file-utils shared-mime-info gobject-introspection meson ninja pkg-config gtk4 libadwaita json-glib
     ```
+
+    The optional `twinwave` helper splits its argument list at `+` or `++` and
+    opens two synchronized GTK 4 windows; GTKWave itself uses GTK 4 and
+    libadwaita.
 
 ### Compiling and Installing
 

@@ -14,6 +14,16 @@
 
 #include "busy.h"
 
+/*
+ * GTK4/libadwaita shell notes
+ *
+ * GLOBALS->mainwindow is an AdwApplicationWindow (still a GtkWidget and a
+ * GtkWindow for every existing caller).  The window content is an
+ * AdwToolbarView with an AdwHeaderBar, the GTK4 menu widget and the legacy
+ * icon strip.  GLOBALS->notebook remains a real GtkNotebook: GTK4 keeps
+ * GtkNotebook, so the context-tab machinery in menu.c/globals.c is unchanged.
+ */
+
 #define HAVE_PANED_PACK /* undefine this if you have an older GTK */
 
 struct logfile_chain
