@@ -56,6 +56,8 @@ static void gw_dump_file_dispose(GObject *object)
     GwDumpFile *self = GW_DUMP_FILE(object);
     GwDumpFilePrivate *priv = gw_dump_file_get_instance_private(self);
 
+    g_clear_object(&priv->tree);
+    g_clear_object(&priv->facs);
     g_clear_object(&priv->blackout_regions);
     g_clear_object(&priv->stems);
     g_clear_object(&priv->component_names);
@@ -77,60 +79,66 @@ static void gw_dump_file_set_property(GObject *object,
         case PROP_TREE: {
             GwTree *tree = g_value_get_object(value);
             if (tree == NULL) {
-                tree = gw_tree_new(NULL);
+                g_clear_object(&priv->tree);
+                priv->tree = gw_tree_new(NULL);
+            } else {
+                g_set_object(&priv->tree, tree);
             }
-
-            g_set_object(&priv->tree, tree);
             break;
         }
 
         case PROP_FACS: {
             GwFacs *facs = g_value_get_object(value);
             if (facs == NULL) {
-                facs = gw_facs_new(0);
+                g_clear_object(&priv->facs);
+                priv->facs = gw_facs_new(0);
+            } else {
+                g_set_object(&priv->facs, facs);
             }
-
-            g_set_object(&priv->facs, facs);
             break;
         }
 
         case PROP_BLACKOUT_REGIONS: {
             GwBlackoutRegions *blackout_regions = g_value_get_object(value);
             if (blackout_regions == NULL) {
-                blackout_regions = gw_blackout_regions_new();
+                g_clear_object(&priv->blackout_regions);
+                priv->blackout_regions = gw_blackout_regions_new();
+            } else {
+                g_set_object(&priv->blackout_regions, blackout_regions);
             }
-
-            g_set_object(&priv->blackout_regions, blackout_regions);
             break;
         }
 
         case PROP_STEMS: {
             GwStems *stems = g_value_get_object(value);
             if (stems == NULL) {
-                stems = gw_stems_new();
+                g_clear_object(&priv->stems);
+                priv->stems = gw_stems_new();
+            } else {
+                g_set_object(&priv->stems, stems);
             }
-
-            g_set_object(&priv->stems, stems);
             break;
         }
 
         case PROP_COMPONENT_NAMES: {
             GwStringTable *component_names = g_value_get_object(value);
             if (component_names == NULL) {
-                component_names = gw_string_table_new();
+                g_clear_object(&priv->component_names);
+                priv->component_names = gw_string_table_new();
+            } else {
+                g_set_object(&priv->component_names, component_names);
             }
-
-            g_set_object(&priv->component_names, component_names);
             break;
         }
 
         case PROP_ENUM_FILTERS: {
             GwEnumFilterList *enum_filters = g_value_get_object(value);
             if (enum_filters == NULL) {
-                enum_filters = gw_enum_filter_list_new();
+                g_clear_object(&priv->enum_filters);
+                priv->enum_filters = gw_enum_filter_list_new();
+            } else {
+                g_set_object(&priv->enum_filters, enum_filters);
             }
-
-            g_set_object(&priv->enum_filters, enum_filters);
             break;
         }
 
@@ -145,10 +153,11 @@ static void gw_dump_file_set_property(GObject *object,
         case PROP_TIME_RANGE: {
             GwTimeRange *time_range = g_value_get_object(value);
             if (time_range == NULL) {
-                time_range = gw_time_range_new(0, 0);
+                g_clear_object(&priv->time_range);
+                priv->time_range = gw_time_range_new(0, 0);
+            } else {
+                g_set_object(&priv->time_range, time_range);
             }
-
-            g_set_object(&priv->time_range, time_range);
             break;
         }
 
@@ -853,7 +862,7 @@ GPtrArray *gw_dump_file_find_symbols(GwDumpFile *self, const gchar *pattern, GEr
     g_return_val_if_fail(pattern != NULL, NULL);
     g_return_val_if_fail(error == NULL || *error == NULL, NULL);
 
-    GRegex *regex = g_regex_new(pattern, G_REGEX_CASELESS, 0, error);
+    GRegex *regex = g_regex_new(pattern, G_REGEX_CASELESS | G_REGEX_OPTIMIZE, 0, error);
     if (regex == NULL) {
         return NULL;
     }

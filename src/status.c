@@ -10,13 +10,14 @@
 #include "globals.h"
 #include <config.h>
 #include <gtk/gtk.h>
+#include "main.h"
 #include "symbol.h"
 #include "lx2.h"
 #include "gw-ghw-file.h"
 
 void status_text(const char *str)
 {
-    if (GLOBALS->quiet_checkmenu) {
+    if (GLOBALS->quiet_checkmenu || str == NULL || *str == '\0') {
         /* when gtkwave_mlist_t check menuitems are being initialized */
         return;
     }
@@ -25,4 +26,6 @@ void status_text(const char *str)
     char ch = len ? str[len - 1] : 0;
 
     fprintf(stderr, "GTKWAVE | %s%s", str, (ch == '\n') ? "" : "\n");
+
+    wave_show_toast(str);
 }

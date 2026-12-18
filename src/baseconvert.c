@@ -955,10 +955,15 @@ char *convert_ascii_real(GwTrace *t, double *d)
             }
         }
 
-        memcpy(&t2, t, sizeof(GwTrace));
+        GwNode nd2;
 
-        t2.n.nd->msi = 63;
-        t2.n.nd->lsi = 0;
+        memcpy(&t2, t, sizeof(GwTrace));
+        if (t->n.nd != NULL) {
+            nd2 = *t->n.nd;
+            nd2.msi = 63;
+            nd2.lsi = 0;
+            t2.n.nd = &nd2;
+        }
         t2.flags &= ~(TR_REAL2BITS); /* to avoid possible recursion in the future */
 
         rv = convert_ascii_vec_2(&t2, vec);
@@ -1739,7 +1744,7 @@ double convert_real_vec(GwTrace *t, char *vec)
     char *pnt, *newbuff;
     int i;
     const char *xtab;
-    double mynan = strtod("NaN", NULL);
+    double mynan = NAN;
     double retval = mynan;
 
     static const char xfwd[GW_BIT_COUNT] = AN_NORMAL;
@@ -1906,7 +1911,7 @@ double convert_real(GwTrace *t, GwVectorEnt *v)
     char *newbuff;
     int i;
     const char *xtab;
-    double mynan = strtod("NaN", NULL);
+    double mynan = NAN;
     double retval = mynan;
 
     static const char xfwd[GW_BIT_COUNT] = AN_NORMAL;

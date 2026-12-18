@@ -10,6 +10,7 @@
 #include "globals.h"
 #include <config.h>
 #include <gtk/gtk.h>
+#include <adwaita.h>
 #include "analyzer.h"
 #include "symbol.h"
 #include "debug.h"
@@ -271,6 +272,24 @@ static void showchange_ok(GtkButton *button, gpointer user_data)
     gtk_window_destroy(GTK_WINDOW(sc->window));
 }
 
+static gboolean showchange_key_pressed(GtkEventControllerKey *controller,
+                                       guint keyval,
+                                       guint keycode,
+                                       GdkModifierType state,
+                                       gpointer data)
+{
+    (void)controller;
+    (void)keycode;
+    (void)state;
+
+    if (keyval == GDK_KEY_Escape) {
+        showchange_cancel(NULL, data);
+        return GDK_EVENT_STOP;
+    }
+
+    return GDK_EVENT_PROPAGATE;
+}
+
 void showchange(const char *title, GwTrace *t, GCallback func)
 {
     ShowChangeData *sc = g_new0(ShowChangeData, 1);
@@ -289,7 +308,7 @@ void showchange(const char *title, GwTrace *t, GCallback func)
     sc->attribute_toggles =
         g_ptr_array_new_with_free_func((GDestroyNotify)g_object_unref);
 
-    window = gtk_window_new();
+    window = adw_window_new();
     sc->window = window;
 
     gtk_window_set_title(GTK_WINDOW(window),
@@ -302,16 +321,37 @@ void showchange(const char *title, GwTrace *t, GCallback func)
         gtk_window_set_modal(GTK_WINDOW(window), TRUE);
     }
 
+    GtkEventController *key = gtk_event_controller_key_new();
+    g_signal_connect(key, "key-pressed", G_CALLBACK(showchange_key_pressed), sc);
+    gtk_widget_add_controller(window, key);
+
     g_object_set_data_full(G_OBJECT(window), "showchange-data", sc, showchange_free);
+
+    GtkWidget *toolbar_view = adw_toolbar_view_new();
+    GtkWidget *header = adw_header_bar_new();
+    adw_header_bar_set_show_end_title_buttons(ADW_HEADER_BAR(header), FALSE);
+    adw_header_bar_set_show_start_title_buttons(ADW_HEADER_BAR(header), FALSE);
+
+    button = gtk_button_new_with_label("Cancel");
+    gtkwave_signal_connect(button, "clicked", G_CALLBACK(showchange_cancel), sc);
+    adw_header_bar_pack_start(ADW_HEADER_BAR(header), button);
+
+    button = gtk_button_new_with_label("OK");
+    gtk_widget_add_css_class(button, "suggested-action");
+    gtkwave_signal_connect(button, "clicked", G_CALLBACK(showchange_ok), sc);
+    gtk_window_set_default_widget(GTK_WINDOW(window), button);
+    adw_header_bar_pack_end(ADW_HEADER_BAR(header), button);
+
+    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar_view), header);
 
     vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_widget_set_margin_top(vbox, 12);
-    gtk_widget_set_margin_bottom(vbox, 12);
-    gtk_widget_set_margin_start(vbox, 12);
-    gtk_widget_set_margin_end(vbox, 12);
+    gtk_widget_set_margin_bottom(vbox, 16);
+    gtk_widget_set_margin_start(vbox, 16);
+    gtk_widget_set_margin_end(vbox, 16);
 
     grid = gtk_grid_new();
-    gtk_grid_set_column_spacing(GTK_GRID(grid), 6);
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
     gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
 
     sc->base_dropdown = flags_dropdown_new(BASES, sc->old_flags & TR_NUMMASK);
@@ -345,23 +385,9 @@ void showchange(const char *title, GwTrace *t, GCallback func)
     }
 
     gtk_box_append(GTK_BOX(vbox), grid);
-
-    actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    gtk_widget_set_halign(actions, GTK_ALIGN_END);
-    gtk_widget_set_margin_top(actions, 6);
-
-    button = gtk_button_new_with_label("Cancel");
-    gtkwave_signal_connect(button, "clicked", G_CALLBACK(showchange_cancel), sc);
-    gtk_box_append(GTK_BOX(actions), button);
-
-    button = gtk_button_new_with_label("Ok");
-    gtk_widget_add_css_class(button, "suggested-action");
-    gtkwave_signal_connect(button, "clicked", G_CALLBACK(showchange_ok), sc);
-    gtk_window_set_default_widget(GTK_WINDOW(window), button);
-    gtk_box_append(GTK_BOX(actions), button);
-
-    gtk_box_append(GTK_BOX(vbox), actions);
-    gtk_window_set_child(GTK_WINDOW(window), vbox);
+    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar_view), vbox);
+    adw_window_set_content(ADW_WINDOW(window), toolbar_view);
+    (void)actions;
 
     gtk_window_present(GTK_WINDOW(window));
 }

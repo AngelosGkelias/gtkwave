@@ -1,11 +1,26 @@
 #include "gw-tree-builder.h"
 
+typedef struct
+{
+    GHashTable *children_by_name; /* owned gchar* -> unowned GwTreeNode* */
+    GwTreeNode *last_child;
+} ScopeIndex;
+
+static void scope_index_free(gpointer data)
+{
+    ScopeIndex *idx = data;
+    g_hash_table_destroy(idx->children_by_name);
+    g_free(idx);
+}
+
 struct _GwTreeBuilder
 {
     GObject parent_instance;
 
     GwTreeNode *root;
     GPtrArray *scopes;
+    GArray *prefix_lens;
+    GHashTable *scope_indices; /* unowned GwTreeNode* -> owned ScopeIndex* */
 
     GString *name_prefix;
     gchar hierarchy_delimiter;
@@ -26,6 +41,8 @@ static void gw_tree_builder_finalize(GObject *object)
 {
     GwTreeBuilder *self = GW_TREE_BUILDER(object);
 
+    g_hash_table_destroy(self->scope_indices);
+    g_array_free(self->prefix_lens, TRUE);
     g_ptr_array_free(self->scopes, TRUE);
     g_string_free(self->name_prefix, TRUE);
     gw_tree_node_free(self->root);
@@ -79,28 +96,15 @@ static void gw_tree_builder_init(GwTreeBuilder *self)
     self->scopes = g_ptr_array_new();
     g_ptr_array_add(self->scopes, self->root);
 
+    self->prefix_lens = g_array_new(FALSE, FALSE, sizeof(gsize));
+    self->scope_indices = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, scope_index_free);
+
     self->name_prefix = g_string_new(NULL);
 }
 
 GwTreeBuilder *gw_tree_builder_new(gchar hierarchy_delimiter)
 {
     return g_object_new(GW_TYPE_TREE_BUILDER, "hierarchy-delimiter", hierarchy_delimiter, NULL);
-}
-
-static void gw_tree_builder_update_name_prefix(GwTreeBuilder *self)
-{
-    g_string_truncate(self->name_prefix, 0);
-
-    // start at 1 to skip root scope
-    for (guint i = 1; i < self->scopes->len; i++) {
-        GwTreeNode *scope = g_ptr_array_index(self->scopes, i);
-
-        if (self->name_prefix->len > 0) {
-            g_string_append_c(self->name_prefix, self->hierarchy_delimiter);
-        }
-
-        g_string_append(self->name_prefix, scope->name);
-    }
 }
 
 GwTreeNode *gw_tree_builder_push_scope(GwTreeBuilder *self, GwTreeKind kind, const gchar *name)
@@ -111,31 +115,33 @@ GwTreeNode *gw_tree_builder_push_scope(GwTreeBuilder *self, GwTreeKind kind, con
     GwTreeNode *parent = g_ptr_array_index(self->scopes, self->scopes->len - 1);
     GwTreeNode *scope = NULL;
 
-    if (parent->child == NULL) {
-        scope = gw_tree_node_new(kind, name);
-        parent->child = scope;
-    } else {
-        // Search for duplicate scope names
-        // TODO: using a linear search to find duplicates is inefficient
-        // TODO: add warning if name is equal but other fields are different
-        GwTreeNode *iter = parent->child;
-        while (TRUE) {
-            if (strcmp(iter->name, name) == 0) {
-                scope = iter;
-                break;
-            }
-
-            if (iter->next == NULL) {
-                scope = gw_tree_node_new(kind, name);
-                iter->next = scope;
-                break;
-            }
-            iter = iter->next;
-        }
+    ScopeIndex *idx = g_hash_table_lookup(self->scope_indices, parent);
+    if (idx == NULL) {
+        idx = g_new0(ScopeIndex, 1);
+        idx->children_by_name = g_hash_table_new(g_str_hash, g_str_equal);
+        g_hash_table_insert(self->scope_indices, parent, idx);
     }
 
+    scope = g_hash_table_lookup(idx->children_by_name, name);
+    if (scope == NULL) {
+        scope = gw_tree_node_new(kind, name);
+        if (parent->child == NULL) {
+            parent->child = scope;
+        } else {
+            idx->last_child->next = scope;
+        }
+        idx->last_child = scope;
+        g_hash_table_insert(idx->children_by_name, scope->name, scope);
+    }
+
+    gsize prev_len = self->name_prefix->len;
+    g_array_append_val(self->prefix_lens, prev_len);
+    if (prev_len > 0) {
+        g_string_append_c(self->name_prefix, self->hierarchy_delimiter);
+    }
+    g_string_append(self->name_prefix, scope->name);
+
     g_ptr_array_add(self->scopes, scope);
-    gw_tree_builder_update_name_prefix(self);
 
     return scope;
 }
@@ -147,9 +153,10 @@ void gw_tree_builder_pop_scope(GwTreeBuilder *self)
     // Don't pop the root scope
     if (self->scopes->len > 1) {
         g_ptr_array_set_size(self->scopes, self->scopes->len - 1);
+        gsize prev_len = g_array_index(self->prefix_lens, gsize, self->prefix_lens->len - 1);
+        g_array_set_size(self->prefix_lens, self->prefix_lens->len - 1);
+        g_string_truncate(self->name_prefix, prev_len);
     }
-
-    gw_tree_builder_update_name_prefix(self);
 }
 
 const gchar *gw_tree_builder_get_name_prefix(GwTreeBuilder *self)
@@ -294,6 +301,8 @@ GwTreeNode *gw_tree_builder_build(GwTreeBuilder *self)
 {
     g_return_val_if_fail(GW_IS_TREE_BUILDER(self), NULL);
     g_return_val_if_fail(self->scopes->len > 0, NULL);
+
+    g_hash_table_remove_all(self->scope_indices);
 
     GwTreeNode *root = g_ptr_array_index(self->scopes, 0);
     return g_steal_pointer(&root->child);

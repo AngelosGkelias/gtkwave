@@ -14,7 +14,7 @@ struct _GwWaveView
     /* Size and scale factor of traces_surface, in device pixels / factor. */
     int surface_width;
     int surface_height;
-    int surface_scale;
+    gdouble surface_scale;
 
     gboolean dirty;
 };

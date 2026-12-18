@@ -10,6 +10,7 @@
 #include "globals.h"
 #include <config.h>
 #include <gtk/gtk.h>
+#include <adwaita.h>
 #include <ctype.h>
 #include "debug.h"
 #include "symbol.h"
@@ -230,17 +231,18 @@ static GtkWidget *create_log_text(GtkWidget **textpnt)
 
     *textpnt = text;
     gtk_widget_set_size_request(text, 100, 100);
-    gtk_text_view_set_editable(GTK_TEXT_VIEW(text), TRUE);
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(text), FALSE);
+    gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(text), TRUE);
+    gtk_text_view_set_left_margin(GTK_TEXT_VIEW(text), 8);
+    gtk_text_view_set_right_margin(GTK_TEXT_VIEW(text), 8);
+    gtk_text_view_set_top_margin(GTK_TEXT_VIEW(text), 8);
+    gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(text), 8);
 
     scrolled_window = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled_window),
                                    GTK_POLICY_AUTOMATIC,
                                    GTK_POLICY_AUTOMATIC);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled_window), text);
-    gtk_widget_set_margin_start(scrolled_window, 5);
-    gtk_widget_set_margin_end(scrolled_window, 5);
-    gtk_widget_set_margin_top(scrolled_window, 5);
-    gtk_widget_set_margin_bottom(scrolled_window, 5);
 
     GtkEventController *controller = gtk_event_controller_legacy_new();
     g_signal_connect(controller, "event", G_CALLBACK(button_release_event), NULL);
@@ -292,12 +294,30 @@ static gboolean close_request_callback(GtkWindow *window, gpointer data)
     return (FALSE);
 }
 
+static gboolean logbox_key_pressed(GtkEventControllerKey *controller,
+                                   guint keyval,
+                                   guint keycode,
+                                   GdkModifierType state,
+                                   gpointer data)
+{
+    (void)controller;
+    (void)keycode;
+    (void)state;
+
+    if (keyval == GDK_KEY_Escape) {
+        ok_callback(NULL, GTK_WIDGET(data));
+        return GDK_EVENT_STOP;
+    }
+
+    return GDK_EVENT_PROPAGATE;
+}
+
 void logbox(const char *title, int width, const char *default_text)
 {
     GtkWidget *window;
-    GtkWidget *vbox;
-    GtkWidget *hbox, *button1;
-    GtkWidget *label, *separator;
+    GtkWidget *toolbar_view;
+    GtkWidget *header;
+    GtkWidget *title_widget;
     GtkWidget *ctext;
     GtkWidget *text;
     struct logfile_instance_t *log_c;
@@ -315,45 +335,39 @@ void logbox(const char *title, int width, const char *default_text)
         return;
     }
 
-    /* create a new nonmodal window */
-    window = gtk_window_new();
+    /* create a new nonmodal AdwWindow */
+    window = adw_window_new();
     if (GLOBALS->disable_window_manager)
         gtk_window_set_decorated(GTK_WINDOW(window), FALSE);
     if (GLOBALS->use_big_fonts || GLOBALS->fontname_logfile) {
         gtk_window_set_default_size(GTK_WINDOW(window), (int)(width * 1.8), 600);
     } else {
-        gtk_window_set_default_size(GTK_WINDOW(window), width, 400);
+        gtk_window_set_default_size(GTK_WINDOW(window), MAX(width, 560), 440);
     }
     gtk_window_set_title(GTK_WINDOW(window), title);
+    gtk_window_set_destroy_with_parent(GTK_WINDOW(window), TRUE);
+    if (GLOBALS->mainwindow != NULL) {
+        gtk_window_set_transient_for(GTK_WINDOW(window), GTK_WINDOW(GLOBALS->mainwindow));
+    }
+
+    GtkEventController *key = gtk_event_controller_key_new();
+    g_signal_connect(key, "key-pressed", G_CALLBACK(logbox_key_pressed), window);
+    gtk_widget_add_controller(window, key);
 
     g_signal_connect(window, "close-request", G_CALLBACK(close_request_callback), window);
 
-    vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_window_set_child(GTK_WINDOW(window), vbox);
-
-    label = gtk_label_new(default_text);
-    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
-    gtk_box_append(GTK_BOX(vbox), label);
-
-    separator = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
-    gtk_box_append(GTK_BOX(vbox), separator);
+    toolbar_view = adw_toolbar_view_new();
+    header = adw_header_bar_new();
+    gchar *base = g_path_get_basename(default_text);
+    title_widget = adw_window_title_new(base, default_text);
+    g_free(base);
+    adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), title_widget);
+    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar_view), header);
 
     ctext = create_log_text(&text);
     gtk_widget_set_vexpand(ctext, TRUE);
-    gtk_box_append(GTK_BOX(vbox), ctext);
-
-    separator = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
-    gtk_box_append(GTK_BOX(vbox), separator);
-
-    hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 1);
-    gtk_box_append(GTK_BOX(vbox), hbox);
-
-    button1 = gtk_button_new_with_label("Close Logfile");
-    gtk_widget_set_size_request(button1, 100, -1);
-    g_signal_connect(button1, "clicked", G_CALLBACK(ok_callback), window);
-    gtk_widget_set_hexpand(button1, TRUE);
-    gtk_box_append(GTK_BOX(hbox), button1);
-    gtk_window_set_default_widget(GTK_WINDOW(window), button1);
+    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar_view), ctext);
+    adw_window_set_content(ADW_WINDOW(window), toolbar_view);
 
     gtk_window_present(GTK_WINDOW(window));
 

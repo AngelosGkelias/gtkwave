@@ -42,6 +42,9 @@
         <child type="action">
             <object class="GtkButton" id="button_ok">
                 <property name="label" translatable="yes">OK</property>
+                <style>
+                    <class name="suggested-action" />
+                </style>
             </object>
         </child>
 

@@ -155,5 +155,7 @@ void entrybox(const char *title,
                      dialog);
 
     adw_message_dialog_choose(dialog, NULL, entry_response, data);
+    gtk_widget_grab_focus(entry);
+    gtk_editable_select_region(GTK_EDITABLE(entry), 0, -1);
     G_GNUC_END_IGNORE_DEPRECATIONS
 }

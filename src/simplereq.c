@@ -99,16 +99,20 @@ void simplereqbox(const char *title,
         G_GNUC_BEGIN_IGNORE_DEPRECATIONS
         dialog = ADW_MESSAGE_DIALOG(adw_message_dialog_new(parent, title, default_text));
 
-        adw_message_dialog_add_response(dialog, "ok", (oktext && *oktext) ? oktext : "OK");
-        adw_message_dialog_set_response_appearance(dialog, "ok", ADW_RESPONSE_SUGGESTED);
-        adw_message_dialog_set_default_response(dialog, "ok");
-
         if (canceltext) {
             adw_message_dialog_add_response(dialog, "cancel", canceltext);
             adw_message_dialog_set_close_response(dialog, "cancel");
-        } else {
-            /* Closing an alert behaves like its negative response. */
-            adw_message_dialog_set_close_response(dialog, "cancel");
+        }
+
+        adw_message_dialog_add_response(dialog, "ok", (oktext && *oktext) ? oktext : "OK");
+        adw_message_dialog_set_response_appearance(
+            dialog,
+            "ok",
+            (is_alert && canceltext != NULL) ? ADW_RESPONSE_DESTRUCTIVE : ADW_RESPONSE_SUGGESTED);
+        adw_message_dialog_set_default_response(dialog, "ok");
+
+        if (!canceltext) {
+            adw_message_dialog_set_close_response(dialog, "ok");
         }
 
         GLOBALS->window_simplereq_c_9 = GTK_WIDGET(dialog);

@@ -1192,7 +1192,11 @@ void menu_quit_close_callback(GtkWidget *widget, gpointer dummy_data)
 
     update_time_box();
 
-    gtk_window_set_title(GTK_WINDOW(GLOBALS->mainwindow), GLOBALS->winname);
+    wave_gtk_window_set_title(GTK_WINDOW(GLOBALS->mainwindow),
+                              GLOBALS->winname,
+                              GLOBALS->dumpfile_is_modified ? WAVE_SET_TITLE_MODIFIED
+                                                            : WAVE_SET_TITLE_NONE,
+                              0);
 
     redraw_signals_and_waves();
 }
@@ -5532,7 +5536,7 @@ static gtkwave_mlist_t menu_items[] = {
 #ifdef MAC_INTEGRATION
     WAVE_GTKIFE("/Help/WAVE User Manual", NULL, menu_help_manual, WV_MENU_HWM, "<Item>"),
 #endif
-    WAVE_GTKIFE("/Help/Wave Version", NULL, menu_version, WV_MENU_HWV, "<Item>"),
+    WAVE_GTKIFE("/Help/About GTKWave", NULL, menu_version, WV_MENU_HWV, "<Item>"),
 };
 
 void set_scale_to_time_dimension_toggles(void)
@@ -6294,7 +6298,7 @@ static void menu_item_set_active(int index, gboolean active)
     if ((index < 0) || (index >= WV_MENU_NUMITEMS) || !menu_actions[index])
         return;
 
-    if (g_action_get_state(G_ACTION(menu_actions[index]))) {
+    if (g_action_get_state_type(G_ACTION(menu_actions[index])) != NULL) {
         g_simple_action_set_state(menu_actions[index], g_variant_new_boolean(active));
     }
 }
@@ -6347,12 +6351,26 @@ static void menu_action_activate(GSimpleAction *action, GVariant *parameter, gpo
 {
     MenuActionContext *context = user_data;
     gtkwave_mlist_t *item;
+    const GVariantType *state_type;
 
-    (void)action;
     (void)parameter;
 
     if (!context || !context->items)
         return;
+
+    /* Stateful boolean actions (<ToggleItem>) bypass GSimpleAction's default
+     * toggle handler when an "activate" handler is connected. Flip the state
+     * before invoking the legacy GTKWave callback, which reads the new state
+     * via menu_item_get_active(). */
+    state_type = g_action_get_state_type(G_ACTION(action));
+    if (state_type != NULL && g_variant_type_equal(state_type, G_VARIANT_TYPE_BOOLEAN)) {
+        GVariant *state = g_action_get_state(G_ACTION(action));
+        gboolean active = state ? g_variant_get_boolean(state) : FALSE;
+        if (state) {
+            g_variant_unref(state);
+        }
+        g_simple_action_set_state(action, g_variant_new_boolean(!active));
+    }
 
     item = &context->items[context->index];
     if (item->callback) {
@@ -6853,6 +6871,7 @@ GtkWidget *alt_menu(gtkwave_mlist_t *mi,
 
     gtk_widget_insert_action_group(widget, action_namespace, G_ACTION_GROUP(group));
     g_object_unref(group);
+    menu_actions_clear(actions, nmenu_items);
     g_free(actions);
 
     return widget;

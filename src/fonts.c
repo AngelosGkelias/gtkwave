@@ -42,13 +42,29 @@ static struct font_engine_font_t *do_font_load(const char *name)
                                              fef->desc);
         fef->metrics = pango_font_get_metrics(fef->font, NULL /*pango_language_get_default()*/);
 
-        fef->ascent = pango_font_metrics_get_ascent(fef->metrics) / 1000;
-        fef->descent = pango_font_metrics_get_descent(fef->metrics) / 1000;
+        fef->ascent = PANGO_PIXELS_CEIL(pango_font_metrics_get_ascent(fef->metrics));
+        fef->descent = PANGO_PIXELS_CEIL(pango_font_metrics_get_descent(fef->metrics));
 
-        if (!strncmp(name, "Monospace", 9)) {
+        /* Detect monospace fonts reliably via PangoFontFamily and glyph width
+         * checks instead of only matching names starting with "Monospace". */
+        gboolean family_is_mono = !strncmp(name, "Monospace", 9);
+        if (!family_is_mono && fef->font != NULL) {
+            PangoFontFace *face = pango_font_get_face(fef->font);
+            if (face != NULL) {
+                PangoFontFamily *family = pango_font_face_get_family(face);
+                if (family != NULL && pango_font_family_is_monospace(family)) {
+                    family_is_mono = TRUE;
+                }
+            }
+        }
+
+        if (family_is_mono) {
             int i_width = font_engine_string_measure(fef, "i");
+            int w_width = font_engine_string_measure(fef, "W");
+            int zero_width = font_engine_string_measure(fef, "0");
             fef->mono_width = font_engine_string_measure(fef, "O");
-            fef->is_mono = (i_width == fef->mono_width);
+            fef->is_mono = (fef->mono_width > 0) && (i_width == fef->mono_width) &&
+                           (w_width == fef->mono_width) && (zero_width == fef->mono_width);
         }
     }
 
@@ -117,20 +133,36 @@ static void pango_load_all_fonts(void)
 
 /***/
 
+static gboolean is_pure_ascii(const gchar *string, gsize *out_len)
+{
+    const unsigned char *p = (const unsigned char *)string;
+    while (*p != '\0') {
+        if (*p >= 0x80) {
+            return FALSE;
+        }
+        p++;
+    }
+    *out_len = (gsize)(p - (const unsigned char *)string);
+    return TRUE;
+}
+
 gint font_engine_string_measure(struct font_engine_font_t *font, const gchar *string)
 {
     gint rc = 1; /* dummy value */
 
     if (font->is_mono) {
-        rc = strlen(string) * font->mono_width;
-    } else {
-        PangoRectangle ink, logical;
-
-        pango_layout_set_text(GLOBALS->fonts_layout, string, -1);
-        pango_layout_set_font_description(GLOBALS->fonts_layout, font->desc);
-        pango_layout_get_extents(GLOBALS->fonts_layout, &ink, &logical);
-        rc = logical.width / 1000;
+        gsize ascii_len = 0;
+        if (is_pure_ascii(string, &ascii_len)) {
+            return (gint)(ascii_len * (gsize)font->mono_width);
+        }
     }
+
+    PangoRectangle ink, logical;
+
+    pango_layout_set_text(GLOBALS->fonts_layout, string, -1);
+    pango_layout_set_font_description(GLOBALS->fonts_layout, font->desc);
+    pango_layout_get_extents(GLOBALS->fonts_layout, &ink, &logical);
+    rc = PANGO_PIXELS_CEIL(logical.width);
 
     return (rc);
 }
@@ -154,9 +186,9 @@ void XXX_font_engine_draw_string(cairo_t *cr,
 {
     /* PangoRectangle ink,logical; */
 
+    pango_cairo_update_layout(cr, GLOBALS->fonts_layout);
     pango_layout_set_text(GLOBALS->fonts_layout, string, -1);
     pango_layout_set_font_description(GLOBALS->fonts_layout, font->desc);
-    /* pango_layout_get_extents(GLOBALS->fonts_layout,&ink,&logical); */
 
     cairo_set_source_rgba(cr, color->r, color->g, color->b, color->a);
     cairo_move_to(cr, x, y - font->ascent);

@@ -46,34 +46,34 @@ typedef struct
     GArray *lines[N_LINE_COLORS];
 } LineBuffer;
 
-static LineBuffer *line_buffer_new(const GwWaveformColors *colors)
+static LineBuffer *line_buffer_acquire(const GwWaveformColors *colors)
 {
-    LineBuffer *self = g_new0(LineBuffer, 1);
-    self->colors[LINE_COLOR_X] = colors->stroke_x;
-    self->colors[LINE_COLOR_U] = colors->stroke_u;
-    self->colors[LINE_COLOR_W] = colors->stroke_w;
-    self->colors[LINE_COLOR_DASH] = colors->stroke_dash;
-    self->colors[LINE_COLOR_TRANS] = colors->stroke_transition;
-    self->colors[LINE_COLOR_0] = colors->stroke_0;
-    self->colors[LINE_COLOR_LOW] = colors->stroke_l;
-    self->colors[LINE_COLOR_MID] = colors->stroke_z;
-    self->colors[LINE_COLOR_1] = colors->stroke_1;
-    self->colors[LINE_COLOR_HIGH] = colors->stroke_h;
-    self->colors[LINE_COLOR_VBOX] = colors->stroke_vector;
+    static LineBuffer *cached = NULL;
 
-    for (gint i = 0; i < N_LINE_COLORS; i++) {
-        self->lines[i] = g_array_new(FALSE, FALSE, sizeof(Line));
+    if (cached == NULL) {
+        cached = g_new0(LineBuffer, 1);
+        for (gint i = 0; i < N_LINE_COLORS; i++) {
+            cached->lines[i] = g_array_sized_new(FALSE, FALSE, sizeof(Line), 256);
+        }
+    } else {
+        for (gint i = 0; i < N_LINE_COLORS; i++) {
+            g_array_set_size(cached->lines[i], 0);
+        }
     }
 
-    return self;
-}
+    cached->colors[LINE_COLOR_X] = colors->stroke_x;
+    cached->colors[LINE_COLOR_U] = colors->stroke_u;
+    cached->colors[LINE_COLOR_W] = colors->stroke_w;
+    cached->colors[LINE_COLOR_DASH] = colors->stroke_dash;
+    cached->colors[LINE_COLOR_TRANS] = colors->stroke_transition;
+    cached->colors[LINE_COLOR_0] = colors->stroke_0;
+    cached->colors[LINE_COLOR_LOW] = colors->stroke_l;
+    cached->colors[LINE_COLOR_MID] = colors->stroke_z;
+    cached->colors[LINE_COLOR_1] = colors->stroke_1;
+    cached->colors[LINE_COLOR_HIGH] = colors->stroke_h;
+    cached->colors[LINE_COLOR_VBOX] = colors->stroke_vector;
 
-static void line_buffer_free(LineBuffer *self)
-{
-    for (gint i = 0; i < N_LINE_COLORS; i++) {
-        g_array_free(self->lines[i], TRUE);
-    }
-    g_free(self);
+    return cached;
 }
 
 static void line_buffer_add(LineBuffer *self, LineColor color, gint x1, gint y1, gint x2, gint y2)
@@ -275,11 +275,11 @@ static void draw_hptr_trace(GwWaveView *self,
     GwHistEnt *h3;
     char hval, h2val, invert;
     LineColor c;
-    GwColor gcx, gcxf;
+    GwColor gcxf;
     char identifier_str[2];
     int is_event = t && t->n.nd && (t->n.nd->vartype == GW_VAR_TYPE_VCD_EVENT);
 
-    LineBuffer *lines = line_buffer_new(colors);
+    LineBuffer *lines = line_buffer_acquire(colors);
 
     GLOBALS->tims.start -= GLOBALS->shift_timebase;
     GLOBALS->tims.end -= GLOBALS->shift_timebase;
@@ -456,25 +456,21 @@ static void draw_hptr_trace(GwWaveView *self,
                         switch (hval) {
                             case GW_BIT_X:
                                 c = LINE_COLOR_X;
-                                gcx = colors->stroke_x;
                                 gcxf = colors->fill_x;
                                 identifier_str[0] = 0;
                                 break;
                             case GW_BIT_W:
                                 c = LINE_COLOR_W;
-                                gcx = colors->stroke_w;
                                 gcxf = colors->fill_w;
                                 identifier_str[0] = 'W';
                                 break;
                             case GW_BIT_U:
                                 c = LINE_COLOR_U;
-                                gcx = colors->stroke_u;
                                 gcxf = colors->fill_u;
                                 identifier_str[0] = 'U';
                                 break;
                             default:
                                 c = LINE_COLOR_DASH;
-                                gcx = colors->stroke_dash;
                                 gcxf = colors->fill_dash;
                                 identifier_str[0] = '-';
                                 break;
@@ -482,7 +478,7 @@ static void draw_hptr_trace(GwWaveView *self,
 
                         if (invert) {
                             XXX_gdk_draw_rectangle(cr,
-                                                   gcx,
+                                                   gcxf,
                                                    TRUE,
                                                    _x0 + 1,
                                                    _y0,
@@ -510,8 +506,8 @@ static void draw_hptr_trace(GwWaveView *self,
                                     XXX_font_engine_draw_string(cr,
                                                                 GLOBALS->wavefont,
                                                                 &colors->value_text,
-                                                                _x0 + 2 + GLOBALS->cairo_050_offset,
-                                                                ytext + GLOBALS->cairo_050_offset,
+                                                                _x0_new + 2,
+                                                                ytext,
                                                                 identifier_str);
                                 }
                             }
@@ -616,7 +612,6 @@ static void draw_hptr_trace(GwWaveView *self,
         }
 
     line_buffer_draw(lines, cr);
-    line_buffer_free(lines);
 
     GLOBALS->tims.start += GLOBALS->shift_timebase;
     GLOBALS->tims.end += GLOBALS->shift_timebase;
@@ -789,7 +784,7 @@ static void draw_hptr_trace_vector_analog(GwWaveView *self,
         }
     }
 
-    if (GLOBALS->tims.last - GLOBALS->tims.start < GLOBALS->wavewidth) {
+    if ((GLOBALS->tims.last - GLOBALS->tims.start) * GLOBALS->pxns < GLOBALS->wavewidth) {
         rmargin = (GLOBALS->tims.last - GLOBALS->tims.start) * GLOBALS->pxns;
     } else {
         rmargin = GLOBALS->wavewidth;
@@ -861,6 +856,7 @@ static void draw_hptr_trace_vector_analog(GwWaveView *self,
                 tv2 = convert_real_vec(t, h2->v.h_vector);
         }
 
+        is_nan = 0;
         if ((is_inf = isinf(tv))) {
             if (tv < 0) {
                 yt0 = _y0;
@@ -873,6 +869,7 @@ static void draw_hptr_trace_vector_analog(GwWaveView *self,
             yt0 = _y0 + (tv - tmin) * tmax;
         }
 
+        is_nan2 = 0;
         if ((is_inf2 = isinf(tv2))) {
             if (tv2 < 0) {
                 yt1 = _y0;
@@ -1059,6 +1056,128 @@ static void draw_hptr_trace_vector_analog(GwWaveView *self,
     }
 }
 
+static void draw_vector_segment(cairo_t *cr,
+                                const GwWaveformColors *colors,
+                                int type,
+                                GwTime _x0,
+                                GwTime _x1,
+                                int _y0,
+                                int _y1,
+                                int yu)
+{
+    gdouble offset = GLOBALS->cairo_050_offset;
+
+    if (type == GW_BIT_Z) {
+        XXX_gdk_set_color(cr, colors->stroke_z);
+        if (GLOBALS->use_roundcaps) {
+            cairo_move_to(cr, _x0 + 1 + offset, yu + offset);
+            cairo_line_to(cr, _x1 - 1 + offset, yu + offset);
+        } else {
+            cairo_move_to(cr, _x0 + offset, yu + offset);
+            cairo_line_to(cr, _x1 + offset, yu + offset);
+        }
+        cairo_stroke(cr);
+        return;
+    }
+
+    GwColor color;
+    if (type == GW_BIT_X) {
+        color = colors->stroke_x;
+    } else if (type == GW_BIT_U) {
+        color = colors->stroke_u;
+    } else {
+        color = colors->stroke_vector;
+    }
+
+    GwTime width = _x1 - _x0;
+    if (width <= 1) {
+        XXX_gdk_set_color(cr, color);
+        cairo_move_to(cr, _x0 + offset, _y0 + offset);
+        cairo_line_to(cr, _x0 + offset, _y1 + offset);
+        cairo_stroke(cr);
+        return;
+    }
+
+    if (type == GW_BIT_1) {
+        GwColor c = colors->stroke_vector;
+        cairo_set_source_rgba(cr, c.r, c.g, c.b, c.a / 3.0);
+    } else {
+        XXX_gdk_set_color(cr, color);
+    }
+
+    if (GLOBALS->use_roundcaps) {
+        if (width > 4) {
+            cairo_move_to(cr, _x0 + offset, yu + offset);
+            cairo_line_to(cr, _x0 + 2 + offset, _y0 + offset);
+            cairo_line_to(cr, _x1 - 2 + offset, _y0 + offset);
+            cairo_line_to(cr, _x1 + offset, yu + offset);
+        } else {
+            cairo_move_to(cr, _x0 + offset, yu + offset);
+            cairo_line_to(cr, _x0 + width / 2.0 + offset, _y0 + offset);
+            cairo_line_to(cr, _x1 + offset, yu + offset);
+        }
+    } else {
+        cairo_move_to(cr, _x0 + offset, yu + offset);
+        cairo_line_to(cr, _x0 + offset, _y0 + offset);
+        cairo_line_to(cr, _x1 + offset, _y0 + offset);
+        cairo_line_to(cr, _x1 + offset, yu + offset);
+    }
+    cairo_stroke(cr);
+
+    if (type == GW_BIT_0) {
+        GwColor c = colors->stroke_vector;
+        cairo_set_source_rgba(cr, c.r, c.g, c.b, c.a / 3.0);
+    } else {
+        XXX_gdk_set_color(cr, color);
+    }
+
+    if (GLOBALS->use_roundcaps) {
+        if (width > 4) {
+            cairo_move_to(cr, _x0 + offset, yu + offset);
+            cairo_line_to(cr, _x0 + 2 + offset, _y1 + offset);
+            cairo_line_to(cr, _x1 - 2 + offset, _y1 + offset);
+            cairo_line_to(cr, _x1 + offset, yu + offset);
+        } else {
+            cairo_move_to(cr, _x0 + offset, yu + offset);
+            cairo_line_to(cr, _x0 + width / 2.0 + offset, _y1 + offset);
+            cairo_line_to(cr, _x1 + offset, yu + offset);
+        }
+    } else {
+        cairo_move_to(cr, _x0 + offset, yu + offset);
+        cairo_line_to(cr, _x0 + offset, _y1 + offset);
+        cairo_line_to(cr, _x1 + offset, _y1 + offset);
+        cairo_line_to(cr, _x1 + offset, yu + offset);
+    }
+    cairo_stroke(cr);
+}
+
+static void draw_vector_label_clipped(cairo_t *cr,
+                                      const GwWaveformColors *colors,
+                                      GwTime _x0,
+                                      GwTime _x1,
+                                      int _y1,
+                                      int _y0,
+                                      int ytext,
+                                      const char *ascii2)
+{
+    gint clip_x = (gint)_x0 + 3;
+    gint clip_w = (gint)(_x1 - _x0) - 5;
+    if (clip_w <= 0) {
+        return;
+    }
+
+    cairo_save(cr);
+    cairo_rectangle(cr, clip_x, _y1, clip_w, _y0 - _y1 + 1);
+    cairo_clip(cr);
+    XXX_font_engine_draw_string(cr,
+                                GLOBALS->wavefont,
+                                &colors->value_text,
+                                clip_x,
+                                ytext,
+                                ascii2);
+    cairo_restore(cr);
+}
+
 /*
  * draw hptr vectors (integer+real)
  */
@@ -1210,90 +1329,9 @@ static void draw_hptr_trace_vector(GwWaveView *self,
          * vtype(t,h->v.h_vector) : GW_BIT_COUNT; */
 
         if (_x0 != _x1) {
-            if (type == GW_BIT_Z) {
-                gdouble offset = GLOBALS->cairo_050_offset;
-                XXX_gdk_set_color(cr, colors->stroke_z);
-
-                if (GLOBALS->use_roundcaps) {
-                    cairo_move_to(cr, _x0 + 1 + offset, yu + offset);
-                    cairo_line_to(cr, _x1 - 1 + offset, yu + offset);
-                } else {
-                    cairo_move_to(cr, _x0 + offset, yu + offset);
-                    cairo_line_to(cr, _x1 + offset, yu + offset);
-                }
-                cairo_stroke(cr);
-            } else {
-                gdouble offset = GLOBALS->cairo_050_offset;
-                GwColor color;
-                if (type != GW_BIT_X && type != GW_BIT_U) {
-                    color = colors->stroke_vector;
-                } else {
-                    color = colors->stroke_x;
-                }
-
-                GwTime width = _x1 - _x0;
-
-                if (width == 1) {
-                    XXX_gdk_set_color(cr, color);
-                    cairo_move_to(cr, _x0 + offset, _y0 + offset);
-                    cairo_line_to(cr, _x0 + offset, _y1 + offset);
-                    cairo_stroke(cr);
-                } else {
-                    if (type == GW_BIT_1) {
-                        GwColor c = colors->stroke_vector;
-                        cairo_set_source_rgba(cr, c.r, c.g, c.b, c.a / 3.0);
-                    } else {
-                        XXX_gdk_set_color(cr, color);
-                    }
-
-                    if (GLOBALS->use_roundcaps) {
-                        if (width > 4) {
-                            cairo_move_to(cr, _x0 + offset, yu + offset);
-                            cairo_line_to(cr, _x0 + 2 + offset, _y0 + offset);
-                            cairo_line_to(cr, _x1 - 2 + offset, _y0 + offset);
-                            cairo_line_to(cr, _x1 + offset, yu + offset);
-                        } else {
-                            cairo_move_to(cr, _x0 + offset, yu + offset);
-                            cairo_line_to(cr, _x0 + width / 2.0 + offset, _y0 + offset);
-                            cairo_move_to(cr, _x0 + width / 2.0 + offset, _y0 + offset);
-                            cairo_line_to(cr, _x1 + offset, yu + offset);
-                        }
-                    } else {
-                        cairo_move_to(cr, _x0 + offset, yu + offset);
-                        cairo_line_to(cr, _x0 + offset, _y0 + offset);
-                        cairo_line_to(cr, _x1 + offset, _y0 + offset);
-                        cairo_line_to(cr, _x1 + offset, yu + offset);
-                    }
-                    cairo_stroke(cr);
-
-                    if (type == GW_BIT_0) {
-                        GwColor c = colors->stroke_vector;
-                        cairo_set_source_rgba(cr, c.r, c.g, c.b, c.a / 3.0);
-                    } else {
-                        XXX_gdk_set_color(cr, color);
-                    }
-
-                    if (GLOBALS->use_roundcaps) {
-                        if (width > 4) {
-                            cairo_move_to(cr, _x0 + offset, yu + offset);
-                            cairo_line_to(cr, _x0 + 2 + offset, _y1 + offset);
-                            cairo_line_to(cr, _x1 - 2 + offset, _y1 + offset);
-                            cairo_line_to(cr, _x1 + offset, yu + offset);
-                        } else {
-                            cairo_move_to(cr, _x0 + offset, yu + offset);
-                            cairo_line_to(cr, _x0 + width / 2.0 + offset, _y1 + offset);
-                            cairo_move_to(cr, _x0 + width / 2.0 + offset, _y1 + offset);
-                            cairo_line_to(cr, _x1 + offset, yu + offset);
-                        }
-                    } else {
-                        cairo_move_to(cr, _x0 + offset, yu + offset);
-                        cairo_line_to(cr, _x0 + offset, _y1 + offset);
-                        cairo_line_to(cr, _x1 + offset, _y1 + offset);
-                        cairo_line_to(cr, _x1 + offset, yu + offset);
-                    }
-                    cairo_stroke(cr);
-                }
-
+            draw_vector_segment(cr, colors, type, _x0, _x1, _y0, _y1, yu);
+            if (type != GW_BIT_Z) {
+                GwTime width;
                 if (_x0 < 0)
                     _x0 = 0; /* fixup left margin */
 
@@ -1340,12 +1378,7 @@ static void draw_hptr_trace_vector(GwWaveView *self,
                         (font_engine_string_measure(GLOBALS->wavefont, ascii2) +
                              GLOBALS->vector_padding <=
                          width)) {
-                        XXX_font_engine_draw_string(cr,
-                                                    GLOBALS->wavefont,
-                                                    &colors->value_text,
-                                                    _x0 + 2 + GLOBALS->cairo_050_offset,
-                                                    ytext + GLOBALS->cairo_050_offset,
-                                                    ascii2);
+                        draw_vector_label_clipped(cr, colors, _x0, _x1, _y1, _y0, ytext, ascii2);
                     } else {
                         char *mod;
 
@@ -1354,12 +1387,7 @@ static void draw_hptr_trace_vector(GwWaveView *self,
                             *mod = '+';
                             *(mod + 1) = 0;
 
-                            XXX_font_engine_draw_string(cr,
-                                                        GLOBALS->wavefont,
-                                                        &colors->value_text,
-                                                        _x0 + 2 + GLOBALS->cairo_050_offset,
-                                                        ytext + GLOBALS->cairo_050_offset,
-                                                        ascii2);
+                            draw_vector_label_clipped(cr, colors, _x0, _x1, _y1, _y0, ytext, ascii2);
                         }
                     }
                 } else if (GLOBALS->fill_in_smaller_rgb_areas_wavewindow_c_1) {
@@ -1473,22 +1501,20 @@ static void draw_vptr_trace_analog(GwWaveView *self,
                     break;
 
                 if ((h3->time >= GLOBALS->tims.first) && (h3->time <= GLOBALS->tims.last)) {
-                    /* tv = mynan; */ /* scan-build */
-
                     tv = convert_real(t, h3);
                     if (!isnan(tv) && !isinf(tv)) {
                         if (isnan(tmin) || tv < tmin)
                             tmin = tv;
                         if (isnan(tmax) || tv > tmax)
                             tmax = tv;
-                    }
-                } else if (isinf(tv)) {
-                    any_infs = 1;
+                    } else if (isinf(tv)) {
+                        any_infs = 1;
 
-                    if (tv > 0) {
-                        any_infp = 1;
-                    } else {
-                        any_infm = 1;
+                        if (tv > 0) {
+                            any_infp = 1;
+                        } else {
+                            any_infm = 1;
+                        }
                     }
                 }
 
@@ -1579,7 +1605,7 @@ static void draw_vptr_trace_analog(GwWaveView *self,
         }
     }
 
-    if (GLOBALS->tims.last - GLOBALS->tims.start < GLOBALS->wavewidth) {
+    if ((GLOBALS->tims.last - GLOBALS->tims.start) * GLOBALS->pxns < GLOBALS->wavewidth) {
         rmargin = (GLOBALS->tims.last - GLOBALS->tims.start) * GLOBALS->pxns;
     } else {
         rmargin = GLOBALS->wavewidth;
@@ -1632,6 +1658,7 @@ static void draw_vptr_trace_analog(GwWaveView *self,
         tv = convert_real(t, h);
         tv2 = convert_real(t, h2);
 
+        is_nan = 0;
         if ((is_inf = isinf(tv))) {
             if (tv < 0) {
                 yt0 = _y0;
@@ -1644,6 +1671,7 @@ static void draw_vptr_trace_analog(GwWaveView *self,
             yt0 = _y0 + (tv - tmin) * tmax;
         }
 
+        is_nan2 = 0;
         if ((is_inf2 = isinf(tv2))) {
             if (tv2 < 0) {
                 yt1 = _y0;
@@ -1828,9 +1856,6 @@ static void draw_vptr_trace_analog(GwWaveView *self,
         h = h->next;
         /* lasttype=type; */
     }
-
-    GLOBALS->tims.start += GLOBALS->shift_timebase;
-    GLOBALS->tims.end += GLOBALS->shift_timebase;
 }
 
 /*
@@ -1851,8 +1876,6 @@ static void draw_vptr_trace(GwWaveView *self,
     GwVectorEnt *h3;
     char *ascii = NULL;
     int type;
-    int lasttype = -1;
-    GwColor c;
 
     GLOBALS->tims.start -= GLOBALS->shift_timebase;
     GLOBALS->tims.end -= GLOBALS->shift_timebase;
@@ -1978,89 +2001,9 @@ static void draw_vptr_trace(GwWaveView *self,
         /* draw trans */
         type = vtype2(t, h);
 
-        if (_x0 > -1) {
-            GwColor gltype, gtype;
-
-            switch (lasttype) {
-                case GW_BIT_X:
-                    gltype = colors->stroke_x;
-                    break;
-                case GW_BIT_U:
-                    gltype = colors->stroke_u;
-                    break;
-                default:
-                    gltype = colors->stroke_vector;
-                    break;
-            }
-            switch (type) {
-                case GW_BIT_X:
-                    gtype = colors->stroke_x;
-                    break;
-                case GW_BIT_U:
-                    gtype = colors->stroke_u;
-                    break;
-                default:
-                    gtype = colors->stroke_vector;
-                    break;
-            }
-
-            if (GLOBALS->use_roundcaps) {
-                if (type == GW_BIT_Z) {
-                    if (lasttype != -1) {
-                        XXX_gdk_draw_line(cr, gltype, _x0 - 1, _y0, _x0, yu);
-                        if (lasttype != GW_BIT_0)
-                            XXX_gdk_draw_line(cr, gltype, _x0, yu, _x0 - 1, _y1);
-                    }
-                } else if (lasttype == GW_BIT_Z) {
-                    XXX_gdk_draw_line(cr, gtype, _x0 + 1, _y0, _x0, yu);
-                    if (type != GW_BIT_0)
-                        XXX_gdk_draw_line(cr, gtype, _x0, yu, _x0 + 1, _y1);
-                } else {
-                    if (lasttype != type) {
-                        XXX_gdk_draw_line(cr, gltype, _x0 - 1, _y0, _x0, yu);
-                        if (lasttype != GW_BIT_0)
-                            XXX_gdk_draw_line(cr, gltype, _x0, yu, _x0 - 1, _y1);
-                        XXX_gdk_draw_line(cr, gtype, _x0 + 1, _y0, _x0, yu);
-                        if (type != GW_BIT_0)
-                            XXX_gdk_draw_line(cr, gtype, _x0, yu, _x0 + 1, _y1);
-                    } else {
-                        XXX_gdk_draw_line(cr, gtype, _x0 - 2, _y0, _x0 + 2, _y1);
-                        XXX_gdk_draw_line(cr, gtype, _x0 + 2, _y0, _x0 - 2, _y1);
-                    }
-                }
-            } else {
-                XXX_gdk_draw_line(cr, gtype, _x0, _y0, _x0, _y1);
-            }
-        }
-
         if (_x0 != _x1) {
-            if (type == GW_BIT_Z) {
-                if (GLOBALS->use_roundcaps) {
-                    XXX_gdk_draw_line(cr, colors->stroke_z, _x0 + 1, yu, _x1 - 1, yu);
-                } else {
-                    XXX_gdk_draw_line(cr, colors->stroke_z, _x0, yu, _x1, yu);
-                }
-            } else {
-                if ((type != GW_BIT_X) && (type != GW_BIT_U)) {
-                    c = colors->stroke_vector;
-                } else {
-                    c = colors->stroke_x;
-                }
-
-                if (GLOBALS->use_roundcaps) {
-                    XXX_gdk_draw_line(cr, c, _x0 + 2, _y0, _x1 - 2, _y0);
-                    if (type != GW_BIT_0)
-                        XXX_gdk_draw_line(cr, c, _x0 + 2, _y1, _x1 - 2, _y1);
-                    if (type == GW_BIT_1)
-                        XXX_gdk_draw_line(cr, c, _x0 + 2, _y1 + 1, _x1 - 2, _y1 + 1);
-                } else {
-                    XXX_gdk_draw_line(cr, c, _x0, _y0, _x1, _y0);
-                    if (type != GW_BIT_0)
-                        XXX_gdk_draw_line(cr, c, _x0, _y1, _x1, _y1);
-                    if (type == GW_BIT_1)
-                        XXX_gdk_draw_line(cr, c, _x0, _y1 + 1, _x1, _y1 + 1);
-                }
-
+            draw_vector_segment(cr, colors, type, _x0, _x1, _y0, _y1, yu);
+            if (type != GW_BIT_Z) {
                 if (_x0 < 0)
                     _x0 = 0; /* fixup left margin */
 
@@ -2097,12 +2040,7 @@ static void draw_vptr_trace(GwWaveView *self,
                         (font_engine_string_measure(GLOBALS->wavefont, ascii2) +
                              GLOBALS->vector_padding <=
                          width)) {
-                        XXX_font_engine_draw_string(cr,
-                                                    GLOBALS->wavefont,
-                                                    &colors->value_text,
-                                                    _x0 + 2,
-                                                    ytext,
-                                                    ascii2);
+                        draw_vector_label_clipped(cr, colors, _x0, _x1, _y1, _y0, ytext, ascii2);
                     } else {
                         char *mod;
 
@@ -2111,12 +2049,7 @@ static void draw_vptr_trace(GwWaveView *self,
                             *mod = '+';
                             *(mod + 1) = 0;
 
-                            XXX_font_engine_draw_string(cr,
-                                                        GLOBALS->wavefont,
-                                                        &colors->value_text,
-                                                        _x0 + 2,
-                                                        ytext,
-                                                        ascii2);
+                            draw_vector_label_clipped(cr, colors, _x0, _x1, _y1, _y0, ytext, ascii2);
                         }
                     }
 
@@ -2157,7 +2090,6 @@ static void draw_vptr_trace(GwWaveView *self,
             h3 = bsearch_vector(t->n.vec, newtime);
             if (h3->time > h->time) {
                 h = h3;
-                lasttype = type;
                 continue;
             }
         }
@@ -2166,7 +2098,6 @@ static void draw_vptr_trace(GwWaveView *self,
             free_2(ascii);
             ascii = NULL;
         }
-        lasttype = type;
         h = h->next;
     }
 

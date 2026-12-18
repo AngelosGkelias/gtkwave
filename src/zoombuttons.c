@@ -16,35 +16,44 @@
 void fix_wavehadj(void)
 {
     GtkAdjustment *hadj;
-    gfloat pageinc;
+    gdouble lower, upper, span, pageinc, pagesize, stepinc, val;
 
     hadj = GTK_ADJUSTMENT(GLOBALS->wave_hslider);
-    gtk_adjustment_set_lower(hadj, GLOBALS->tims.first);
-    gtk_adjustment_set_upper(hadj, GLOBALS->tims.last + 2.0);
-
-    pageinc = (gfloat)(((gdouble)GLOBALS->wavewidth) * GLOBALS->nspx);
-    gtk_adjustment_set_page_increment(hadj, (pageinc >= 1.0) ? pageinc : 1.0);
-    gtk_adjustment_set_page_size(hadj, gtk_adjustment_get_page_increment(hadj));
-
-    /* hadj->step_increment=(GLOBALS->nspx>=1.0)?GLOBALS->nspx:1.0; */
-
-    gtk_adjustment_set_step_increment(hadj, pageinc / 10.0);
-    if (gtk_adjustment_get_step_increment(hadj) < 1.0)
-        gtk_adjustment_set_step_increment(hadj, 1.0);
-
-    gtk_adjustment_set_value(hadj, GLOBALS->tims.start); /* work around GTK3 clamping code */
-
-    if (gtk_adjustment_get_page_size(hadj) >=
-        (gtk_adjustment_get_upper(hadj) - gtk_adjustment_get_lower(hadj)))
-        gtk_adjustment_set_value(hadj, gtk_adjustment_get_lower(hadj));
-    if (gtk_adjustment_get_value(hadj) + gtk_adjustment_get_page_size(hadj) >
-        gtk_adjustment_get_upper(hadj)) {
-        gtk_adjustment_set_value(hadj,
-                                 gtk_adjustment_get_upper(hadj) -
-                                     gtk_adjustment_get_page_size(hadj));
-        if (gtk_adjustment_get_value(hadj) < gtk_adjustment_get_lower(hadj))
-            gtk_adjustment_set_value(hadj, gtk_adjustment_get_lower(hadj));
+    lower = (gdouble)GLOBALS->tims.first;
+    upper = (gdouble)GLOBALS->tims.last + 2.0;
+    if (upper < lower) {
+        upper = lower;
     }
+    span = upper - lower;
+
+    pageinc = ((gdouble)GLOBALS->wavewidth) * GLOBALS->nspx;
+    if (pageinc < 1.0) {
+        pageinc = 1.0;
+    }
+
+    /* gtk_adjustment_configure() requires lower + page_size <= upper. */
+    pagesize = (pageinc > span) ? span : pageinc;
+
+    stepinc = pageinc / 10.0;
+    if (stepinc < 1.0) {
+        stepinc = 1.0;
+    }
+
+    val = (gdouble)GLOBALS->tims.start;
+    if (pagesize >= span) {
+        val = lower;
+    } else if (val + pagesize > upper) {
+        val = upper - pagesize;
+        if (val < lower) {
+            val = lower;
+        }
+    } else if (val < lower) {
+        val = lower;
+    }
+
+    /* Configure all adjustment bounds and value atomically so GTK emits at
+     * most a single "changed" and "value-changed" notification. */
+    gtk_adjustment_configure(hadj, val, lower, upper, stepinc, pageinc, pagesize);
 }
 
 void service_zoom_left(GtkWidget *text, gpointer data)

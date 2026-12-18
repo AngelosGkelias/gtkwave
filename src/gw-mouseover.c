@@ -122,13 +122,10 @@ static gchar *local_trace_asciival(GwTrace *t, GwTime tim)
             GwHistEnt *h_ptr;
             if ((h_ptr = bsearch_node(t->n.nd, tim - t->shift))) {
                 if (!t->n.nd->extvals) {
-                    GwMarker *primary_marker = gw_project_get_primary_marker(GLOBALS->project);
-                    GwTime primary_pos = gw_marker_get_position(primary_marker);
-
                     unsigned char h_val = h_ptr->v.h_val;
                     if (t->n.nd->vartype == GW_VAR_TYPE_VCD_EVENT) {
                         h_val = (h_ptr->time >= GLOBALS->tims.first) &&
-                                        ((primary_pos - GLOBALS->shift_timebase) == h_ptr->time)
+                                        ((tim - t->shift) == h_ptr->time)
                                     ? GW_BIT_1
                                     : GW_BIT_0; /* generate impulse */
                     }
@@ -161,20 +158,17 @@ static gchar *local_trace_asciival(GwTrace *t, GwTime tim)
     return NULL;
 }
 
-static char *get_fullname(GwTrace *t)
+static const char *get_fullname(GwTrace *t)
 {
-    char *s = NULL;
     if (!(t->flags & (TR_BLANK | TR_ANALOG_BLANK_STRETCH))) {
         if (t->vector == TRUE) {
-            s = strdup_2(t->n.vec->bvname);
-        } else {
-            if (!HasAlias(t)) {
-                s = t->n.nd->nname;
-            }
+            return t->n.vec ? t->n.vec->bvname : NULL;
+        } else if (t->n.nd != NULL) {
+            return t->n.nd->nname;
         }
     }
 
-    return (s);
+    return NULL;
 }
 
 static void gw_mouseover_class_init(GwMouseoverClass *klass)
@@ -242,11 +236,14 @@ static void label_set_text_if_changed(GtkLabel *label, const gchar *text)
     }
 }
 
-static void gw_mouseover_update_common(GwMouseover *self, GwTrace *trace, GwTime t)
+static void gw_mouseover_update_common(GwMouseover *self,
+                                       GwTrace *trace,
+                                       const gchar *display_name,
+                                       GwTime t)
 {
     // Set width-chars to prevent that short names are ellipsized.
-    guint name_len = trace->name != NULL ? strlen(trace->name) : 0;
-    name_len = MIN(name_len, gtk_label_get_max_width_chars(self->name_label));
+    guint name_len = display_name != NULL ? g_utf8_strlen(display_name, -1) : 0;
+    name_len = MIN(name_len, (guint)gtk_label_get_max_width_chars(self->name_label));
     if (gtk_label_get_width_chars(self->name_label) != (gint)name_len) {
         gtk_label_set_width_chars(self->name_label, name_len);
     }
@@ -265,8 +262,9 @@ void gw_mouseover_update(GwMouseover *self, GwTrace *trace, GwTime t)
     g_return_if_fail(GW_IS_MOUSEOVER(self));
     g_return_if_fail(trace != NULL);
 
-    gw_mouseover_update_common(self, trace, t);
-    label_set_text_if_changed(self->name_label, trace->name ? trace->name : "");
+    const gchar *display_name = trace->name ? trace->name : "";
+    gw_mouseover_update_common(self, trace, display_name, t);
+    label_set_text_if_changed(self->name_label, display_name);
 
     gchar *flags = trace_flags_to_string(trace);
     gchar *flags_text = g_strdup_printf(" | %s", flags);
@@ -280,9 +278,10 @@ void gw_mouseover_update_signal_list(GwMouseover *self, GwTrace *trace, GwTime t
     g_return_if_fail(GW_IS_MOUSEOVER(self));
     g_return_if_fail(trace != NULL);
 
-    gw_mouseover_update_common(self, trace, t);
-    gchar *fullname = get_fullname(trace);
-    label_set_text_if_changed(self->name_label, fullname ? fullname : "");
+    const gchar *fullname = get_fullname(trace);
+    const gchar *display_name = fullname ? fullname : (trace->name ? trace->name : "");
+    gw_mouseover_update_common(self, trace, display_name, t);
+    label_set_text_if_changed(self->name_label, display_name);
 
     gchar *flags = trace_flags_to_string(trace);
     gchar *flags_text;

@@ -86,6 +86,13 @@ char *gtkwave_argv0_cached = NULL;
 static GtkApplication *wave_application = NULL;
 static GtkWidget *wave_main_window = NULL;
 static GtkWidget *wave_toolbar_view = NULL;
+static GtkWidget *wave_toast_overlay = NULL;
+static GtkWidget *wave_reload_button = NULL;
+static GtkWidget *wave_sst_toggle = NULL;
+static GtkWidget *wave_theme_button = NULL;
+static gboolean wave_sst_syncing = FALSE;
+
+static void wave_sync_header_actions(void);
 
 static void switch_page(GtkNotebook *notebook, GtkWidget *page, guint page_num, gpointer user_data)
 {
@@ -142,6 +149,8 @@ static void switch_page(GtkNotebook *notebook, GtkWidget *page, guint page_num, 
 
         redraw_signals_and_waves();
     }
+
+    wave_sync_header_actions();
 }
 
 void kill_stems_browser_single(void *V)
@@ -207,11 +216,79 @@ static void wave_window_set_title_text(GtkWindow *window, const gchar *title)
     gtk_window_set_title(window, title);
 
     /* AdwHeaderBar does not mirror GtkWindow::title on its own: keep the
-     * AdwWindowTitle we install when the shell is built in sync. */
+     * AdwWindowTitle we install when the shell is built in sync, splitting
+     * filename and directory path into crisp title + subtitle. */
     GtkWidget *title_widget = g_object_get_data(G_OBJECT(window), "wave-window-title");
     if (title_widget && ADW_IS_WINDOW_TITLE(title_widget)) {
-        adw_window_title_set_title(ADW_WINDOW_TITLE(title_widget), title);
+        const gchar *prefix = "";
+        const gchar *rest = title;
+        gchar *prefix_buf = NULL;
+
+        if (g_str_has_prefix(rest, "[Modified] ")) {
+            prefix = "[Modified] ";
+            rest += strlen("[Modified] ");
+        } else if (g_str_has_prefix(rest, "[Loading ")) {
+            const gchar *close = strchr(rest, ']');
+            if (close && close[1] == ' ') {
+                prefix_buf = g_strndup(rest, (gsize)(close - rest + 2));
+                prefix = prefix_buf;
+                rest = close + 2;
+            }
+        }
+
+        if (g_str_has_prefix(rest, "GTKWave - ")) {
+            rest += strlen("GTKWave - ");
+        }
+
+        if (GLOBALS->loaded_file_type == MISSING_FILE || g_strcmp0(rest, "[no file loaded]") == 0) {
+            adw_window_title_set_title(ADW_WINDOW_TITLE(title_widget), "GTKWave");
+            adw_window_title_set_subtitle(ADW_WINDOW_TITLE(title_widget), "No waveform loaded");
+        } else if (rest[0] != '\0' && strchr(rest, G_DIR_SEPARATOR) != NULL) {
+            gchar *base = g_path_get_basename(rest);
+            gchar *dir = g_path_get_dirname(rest);
+            gchar *display_title = (*prefix != '\0') ? g_strconcat(prefix, base, NULL) : g_strdup(base);
+
+            adw_window_title_set_title(ADW_WINDOW_TITLE(title_widget), display_title);
+            adw_window_title_set_subtitle(ADW_WINDOW_TITLE(title_widget),
+                                          (g_strcmp0(dir, ".") == 0) ? NULL : dir);
+            g_free(display_title);
+            g_free(base);
+            g_free(dir);
+        } else {
+            gchar *display_title = (*prefix != '\0') ? g_strconcat(prefix, rest, NULL) : g_strdup(rest);
+            adw_window_title_set_title(ADW_WINDOW_TITLE(title_widget), display_title);
+            adw_window_title_set_subtitle(ADW_WINDOW_TITLE(title_widget), NULL);
+            g_free(display_title);
+        }
+
+        g_free(prefix_buf);
     }
+}
+
+void wave_show_toast(const char *message)
+{
+    if (!wave_toast_overlay || !wave_main_window || !gtk_widget_get_mapped(wave_main_window) ||
+        !message || !*message) {
+        return;
+    }
+
+    gchar *clean = g_strstrip(g_strdup(message));
+    if (*clean == '\0') {
+        g_free(clean);
+        return;
+    }
+
+    /* Keep toasts single-line and readable. */
+    for (gchar *p = clean; *p != '\0'; p++) {
+        if (*p == '\n' || *p == '\r') {
+            *p = ' ';
+        }
+    }
+
+    AdwToast *toast = adw_toast_new(clean);
+    adw_toast_set_timeout(toast, 3);
+    adw_toast_overlay_add_toast(ADW_TOAST_OVERLAY(wave_toast_overlay), toast);
+    g_free(clean);
 }
 
 void wave_gtk_window_set_title(GtkWindow *window, const gchar *title, int typ, int pct)
@@ -491,24 +568,21 @@ static GtkWidget *build_toolbar(void)
     GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
 
     gtk_widget_add_css_class(toolbar, "toolbar");
-    gtk_widget_set_margin_start(toolbar, 4);
-    gtk_widget_set_margin_end(toolbar, 4);
-    gtk_widget_set_margin_top(toolbar, 2);
-    gtk_widget_set_margin_bottom(toolbar, 2);
+    gtk_widget_add_css_class(toolbar, "gtkwave-toolbar");
 
     toolbar_append_button(toolbar,
                           "edit-cut-symbolic",
-                          "Cut Traces",
+                          "Cut Traces (Ctrl+X)",
                           G_CALLBACK(menu_cut_traces),
                           NULL);
     toolbar_append_button(toolbar,
                           "edit-copy-symbolic",
-                          "Copy Traces",
+                          "Copy Traces (Ctrl+C)",
                           G_CALLBACK(menu_copy_traces),
                           NULL);
     toolbar_append_button(toolbar,
                           "edit-paste-symbolic",
-                          "Paste Traces",
+                          "Paste Traces (Ctrl+V)",
                           G_CALLBACK(menu_paste_traces),
                           NULL);
 
@@ -516,32 +590,32 @@ static GtkWidget *build_toolbar(void)
 
     toolbar_append_button(toolbar,
                           "zoom-fit-best-symbolic",
-                          "Zoom Fit",
+                          "Zoom Fit (Alt+F)",
                           G_CALLBACK(service_zoom_fit),
                           NULL);
     toolbar_append_button(toolbar,
                           "zoom-in-symbolic",
-                          "Zoom In",
+                          "Zoom In (Alt+I / Ctrl+Scroll)",
                           G_CALLBACK(service_zoom_in),
                           NULL);
     toolbar_append_button(toolbar,
                           "zoom-out-symbolic",
-                          "Zoom Out",
+                          "Zoom Out (Alt+O / Ctrl+Scroll)",
                           G_CALLBACK(service_zoom_out),
                           NULL);
     toolbar_append_button(toolbar,
                           "edit-undo-symbolic",
-                          "Zoom Undo",
+                          "Zoom Undo (Alt+U)",
                           G_CALLBACK(service_zoom_undo),
                           NULL);
     toolbar_append_button(toolbar,
                           "go-first-symbolic",
-                          "Zoom to Start",
+                          "Zoom to Start (Home)",
                           G_CALLBACK(service_zoom_left),
                           NULL);
     toolbar_append_button(toolbar,
                           "go-last-symbolic",
-                          "Zoom to End",
+                          "Zoom to End (End)",
                           G_CALLBACK(service_zoom_right),
                           NULL);
 
@@ -549,12 +623,12 @@ static GtkWidget *build_toolbar(void)
 
     toolbar_append_button(toolbar,
                           "go-previous-symbolic",
-                          "Find Previous Edge",
+                          "Find Previous Edge (Left)",
                           G_CALLBACK(service_left_edge),
                           NULL);
     toolbar_append_button(toolbar,
                           "go-next-symbolic",
-                          "Find Next Edge",
+                          "Find Next Edge (Right)",
                           G_CALLBACK(service_right_edge),
                           NULL);
 
@@ -562,30 +636,23 @@ static GtkWidget *build_toolbar(void)
 
     toolbar_append_button(toolbar,
                           "preferences-system-time-symbolic",
-                          "Time Settings",
+                          "Time Range & Settings",
                           G_CALLBACK(show_time_dialog),
                           NULL);
-
-    if ((GLOBALS->loaded_file_type != DUMPLESS_FILE) && (!GLOBALS->disable_menus)) {
-        toolbar_append_separator(toolbar);
-
-        toolbar_append_button(toolbar,
-                              "view-refresh-symbolic",
-                              "Reload",
-                              G_CALLBACK(menu_reload_waveform_marshal),
-                              NULL);
-    }
 
     GLOBALS->time_box = gw_time_display_new();
     gw_time_display_set_project(GW_TIME_DISPLAY(GLOBALS->time_box), GLOBALS->project);
     gtk_widget_set_halign(GLOBALS->time_box, GTK_ALIGN_END);
     gtk_widget_set_valign(GLOBALS->time_box, GTK_ALIGN_CENTER);
     gtk_widget_set_hexpand(GLOBALS->time_box, TRUE);
-    gtk_widget_set_margin_end(GLOBALS->time_box, 6);
+    gtk_widget_set_margin_end(GLOBALS->time_box, 4);
 
     toolbar_append_widget(toolbar, GLOBALS->time_box);
 
-    gtk_widget_set_visible(toolbar, GLOBALS->show_toolbar ? TRUE : FALSE);
+    gtk_widget_set_visible(toolbar,
+                           (GLOBALS->show_toolbar && GLOBALS->loaded_file_type != MISSING_FILE)
+                               ? TRUE
+                               : FALSE);
 
     return toolbar;
 }
@@ -598,6 +665,7 @@ static void add_custom_css(void)
     gtk_style_context_add_provider_for_display(gdk_display_get_default(),
                                                GTK_STYLE_PROVIDER(css_provider),
                                                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(css_provider);
 }
 #ifdef EXPERIMENTAL_PLUGIN_SUPPORT
 #include <libpeas.h>
@@ -753,6 +821,240 @@ static void on_reload_clicked(GtkButton *button, gpointer user_data)
     menu_reload_waveform_marshal(NULL, NULL);
 }
 
+static void wave_update_theme_button_icon(void)
+{
+    if (!wave_theme_button) {
+        return;
+    }
+
+    AdwStyleManager *sm = adw_style_manager_get_default();
+    gboolean is_dark = sm ? adw_style_manager_get_dark(sm) : FALSE;
+
+    gtk_button_set_icon_name(GTK_BUTTON(wave_theme_button),
+                             is_dark ? "display-brightness-symbolic"
+                                     : "weather-clear-night-symbolic");
+    gtk_widget_set_tooltip_text(wave_theme_button,
+                                is_dark ? "Switch to Light Appearance"
+                                        : "Switch to Dark Appearance");
+}
+
+static void on_theme_toggle_clicked(GtkButton *button, gpointer user_data)
+{
+    (void)button;
+    (void)user_data;
+
+    AdwStyleManager *sm = adw_style_manager_get_default();
+    if (!sm) {
+        return;
+    }
+
+    gboolean is_dark = adw_style_manager_get_dark(sm);
+    adw_style_manager_set_color_scheme(sm,
+                                       is_dark ? ADW_COLOR_SCHEME_FORCE_LIGHT
+                                               : ADW_COLOR_SCHEME_FORCE_DARK);
+    wave_update_theme_button_icon();
+}
+
+static void on_sst_toggle_toggled(GtkToggleButton *button, gpointer user_data)
+{
+    (void)user_data;
+
+    if (wave_sst_syncing || !GLOBALS->expanderwindow) {
+        return;
+    }
+
+    gboolean active = gtk_toggle_button_get_active(button);
+    gtk_expander_set_expanded(GTK_EXPANDER(GLOBALS->expanderwindow), active);
+    gtk_widget_set_visible(GLOBALS->expanderwindow, active);
+}
+
+static void on_expander_expanded_notify(GObject *object, GParamSpec *pspec, gpointer user_data)
+{
+    (void)pspec;
+    (void)user_data;
+
+    if (!wave_sst_toggle || (GtkWidget *)object != GLOBALS->expanderwindow) {
+        return;
+    }
+
+    gboolean expanded = gtk_expander_get_expanded(GTK_EXPANDER(object));
+    wave_sst_syncing = TRUE;
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(wave_sst_toggle), expanded);
+    wave_sst_syncing = FALSE;
+}
+
+static void wave_sync_header_actions(void)
+{
+    gboolean has_file = (GLOBALS->loaded_file_type != MISSING_FILE);
+    gboolean can_reload =
+        has_file && (GLOBALS->loaded_file_type != DUMPLESS_FILE) && (!GLOBALS->disable_menus);
+
+    if (wave_reload_button) {
+        gtk_widget_set_visible(wave_reload_button, can_reload);
+        gtk_widget_set_sensitive(wave_reload_button, can_reload);
+    }
+
+    if (wave_sst_toggle) {
+        gboolean has_sst = has_file && (GLOBALS->expanderwindow != NULL);
+        gtk_widget_set_visible(wave_sst_toggle, has_sst);
+        if (has_sst) {
+            gboolean expanded = gtk_widget_get_visible(GLOBALS->expanderwindow) &&
+                                gtk_expander_get_expanded(GTK_EXPANDER(GLOBALS->expanderwindow));
+            wave_sst_syncing = TRUE;
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(wave_sst_toggle), expanded);
+            wave_sst_syncing = FALSE;
+        }
+    }
+
+    if (GLOBALS->missing_file_toolbar) {
+        gtk_widget_set_visible(GLOBALS->missing_file_toolbar,
+                               (has_file && GLOBALS->show_toolbar) ? TRUE : FALSE);
+        gtk_widget_set_sensitive(GLOBALS->missing_file_toolbar, has_file);
+    }
+
+    wave_update_theme_button_icon();
+}
+
+static void add_shortcut_row(AdwPreferencesGroup *group,
+                             const char *title,
+                             const char *shortcut)
+{
+    GtkWidget *row = adw_action_row_new();
+    GtkWidget *label = gtk_label_new(shortcut);
+
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
+    gtk_widget_add_css_class(label, "dim-label");
+    gtk_widget_add_css_class(label, "monospace");
+    gtk_widget_set_valign(label, GTK_ALIGN_CENTER);
+    adw_action_row_add_suffix(ADW_ACTION_ROW(row), label);
+    adw_preferences_group_add(group, row);
+}
+
+static gboolean shortcuts_win_key_pressed(GtkEventControllerKey *controller,
+                                          guint keyval,
+                                          guint keycode,
+                                          GdkModifierType state,
+                                          gpointer user_data)
+{
+    (void)controller;
+    (void)keycode;
+    (void)state;
+
+    if (keyval == GDK_KEY_Escape) {
+        gtk_window_close(GTK_WINDOW(user_data));
+        return GDK_EVENT_STOP;
+    }
+    return GDK_EVENT_PROPAGATE;
+}
+
+void wave_show_shortcuts_window(void)
+{
+    GtkWidget *win = adw_window_new();
+    GtkWidget *tv = adw_toolbar_view_new();
+    GtkWidget *hb = adw_header_bar_new();
+    GtkWidget *page = adw_preferences_page_new();
+    GtkEventController *key = gtk_event_controller_key_new();
+
+    gtk_window_set_title(GTK_WINDOW(win), "Keyboard Shortcuts");
+    gtk_window_set_default_size(GTK_WINDOW(win), 520, 560);
+    gtk_window_set_modal(GTK_WINDOW(win), FALSE);
+    if (wave_main_window) {
+        gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(wave_main_window));
+    }
+    gtk_window_set_destroy_with_parent(GTK_WINDOW(win), TRUE);
+
+    g_signal_connect(key, "key-pressed", G_CALLBACK(shortcuts_win_key_pressed), win);
+    gtk_widget_add_controller(win, key);
+
+    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(tv), hb);
+
+    AdwPreferencesGroup *nav = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+    adw_preferences_group_set_title(nav, "Zoom &amp; Navigation");
+    add_shortcut_row(nav, "Zoom to Cursor", "Ctrl + Scroll / Pinch");
+    add_shortcut_row(nav, "Zoom In / Out", "Alt+I / Alt+O");
+    add_shortcut_row(nav, "Zoom Fit / Undo", "Alt+F / Alt+U");
+    add_shortcut_row(nav, "Box Zoom Region", "Right-Click Drag");
+    add_shortcut_row(nav, "Smooth Pan &amp; Scroll", "2-Finger Trackpad / Scroll");
+    add_shortcut_row(nav, "Jump to Start / End", "Home / End");
+    add_shortcut_row(nav, "Next / Previous Signal Edge", "Right / Left");
+    adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), nav);
+
+    AdwPreferencesGroup *files = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+    adw_preferences_group_set_title(files, "Files &amp; Windows");
+    add_shortcut_row(files, "Open Waveform in New Tab", "Ctrl+T");
+    add_shortcut_row(files, "Reload Waveform", "Shift+Ctrl+R");
+    add_shortcut_row(files, "Read / Write Save File", "Ctrl+O / Ctrl+S");
+    add_shortcut_row(files, "Close Tab / Quit", "Ctrl+W / Ctrl+Q");
+    add_shortcut_row(files, "Signal Search", "Alt+S");
+    adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), files);
+
+    AdwPreferencesGroup *traces = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+    adw_preferences_group_set_title(traces, "Traces &amp; Markers");
+    add_shortcut_row(traces, "Cut / Copy / Paste Traces", "Ctrl+X / Ctrl+C / Ctrl+V");
+    add_shortcut_row(traces, "Select All / Clear Selection", "Ctrl+A / Shift+Ctrl+A");
+    add_shortcut_row(traces, "Drop Named Marker", "Alt+N");
+    add_shortcut_row(traces, "Collect / Manage Named Markers", "Alt+M");
+    add_shortcut_row(traces, "Insert Blank / Comment", "Alt+B / Alt+C");
+    adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), traces);
+
+    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(tv), page);
+    adw_window_set_content(ADW_WINDOW(win), tv);
+    gtk_window_present(GTK_WINDOW(win));
+}
+
+static void on_shortcuts_clicked(GtkButton *button, gpointer user_data)
+{
+    (void)button;
+    (void)user_data;
+
+    wave_show_shortcuts_window();
+}
+
+extern void menu_quit_close(gpointer null_data, guint callback_action, GtkWidget *widget);
+
+static void on_tab_close_clicked(GtkButton *button, gpointer user_data)
+{
+    GtkWidget *page_widget = GTK_WIDGET(user_data);
+
+    (void)button;
+
+    if (!GLOBALS->notebook || !page_widget) {
+        return;
+    }
+
+    gint page_num = gtk_notebook_page_num(GTK_NOTEBOOK(GLOBALS->notebook), page_widget);
+    if (page_num >= 0) {
+        gtk_notebook_set_current_page(GTK_NOTEBOOK(GLOBALS->notebook), page_num);
+        menu_quit_close(NULL, 0, NULL);
+    }
+}
+
+static GtkWidget *create_tab_label_widget(const char *full_path, GtkWidget *page_widget)
+{
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gchar *base = (full_path && *full_path) ? g_path_get_basename(full_path) : g_strdup("Untitled");
+    GtkWidget *label = gtk_label_new(base);
+    GtkWidget *close_btn = gtk_button_new_from_icon_name("window-close-symbolic");
+
+    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_label_set_max_width_chars(GTK_LABEL(label), 28);
+    if (full_path && *full_path) {
+        gtk_widget_set_tooltip_text(box, full_path);
+    }
+
+    gtk_widget_add_css_class(close_btn, "flat");
+    gtk_widget_add_css_class(close_btn, "gtkwave-tab-close");
+    gtk_widget_set_tooltip_text(close_btn, "Close Tab (Ctrl+W)");
+    gtk_widget_set_focus_on_click(close_btn, FALSE);
+    g_signal_connect(close_btn, "clicked", G_CALLBACK(on_tab_close_clicked), page_widget);
+
+    gtk_box_append(GTK_BOX(box), label);
+    gtk_box_append(GTK_BOX(box), close_btn);
+
+    g_free(base);
+    return box;
+}
+
 static GtkWidget *create_empty_state_page(void)
 {
     GtkWidget *status = adw_status_page_new();
@@ -854,7 +1156,8 @@ int main_2(int opt_vcd, int argc, char *argv[])
         GLOBALS->ignore_savefile_pos = old_g->ignore_savefile_pos;
         GLOBALS->ignore_savefile_size = old_g->ignore_savefile_size;
 
-        GLOBALS->color_theme = g_object_ref(old_g->color_theme);
+        g_set_object(&GLOBALS->color_theme, old_g->color_theme);
+        GLOBALS->hierarchy_icons = old_g->hierarchy_icons;
 
         GLOBALS->autoname_bundles = old_g->autoname_bundles;
         GLOBALS->autocoalesce = old_g->autocoalesce;
@@ -1782,9 +2085,8 @@ savefile_bail:
 
     calczoom(GLOBALS->tims.zoom);
 
-    add_custom_css();
-
     if (!mainwindow_already_built) {
+        add_custom_css();
         if (GLOBALS->use_dark) {
             adw_style_manager_set_color_scheme(adw_style_manager_get_default(),
                                                ADW_COLOR_SCHEME_FORCE_DARK);
@@ -1828,20 +2130,30 @@ savefile_bail:
     }
 
     if (!mainwindow_already_built) {
-        /* Native libadwaita shell: an AdwHeaderBar carries the title and the
-         * primary file/reload actions; the existing GTK4 menu widget sits
-         * directly below it, and the legacy icon strip stays in the content
-         * area so it keeps its established density and ordering. */
+        /* Native libadwaita shell: AdwHeaderBar carries primary actions, title,
+         * SST sidebar toggle, theme switch, and shortcuts; the menu bar and
+         * compact waveform toolbar sit cleanly inside AdwToolbarView's top bar. */
         GtkWidget *top_bar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
         GtkWidget *header = adw_header_bar_new();
         GtkWidget *title_widget = adw_window_title_new(GLOBALS->winname, NULL);
         GtkWidget *open_button = gtk_button_new_from_icon_name("document-open-symbolic");
+        GtkWidget *sst_toggle = gtk_toggle_button_new();
+        GtkWidget *reload_button = gtk_button_new_from_icon_name("view-refresh-symbolic");
+        GtkWidget *theme_button = gtk_button_new_from_icon_name("weather-clear-night-symbolic");
+        GtkWidget *shortcuts_button =
+            gtk_button_new_from_icon_name("preferences-desktop-keyboard-shortcuts-symbolic");
 
         adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), title_widget);
         g_object_set_data(G_OBJECT(wave_main_window), "wave-window-title", title_widget);
 
+        wave_gtk_window_set_title(GTK_WINDOW(GLOBALS->mainwindow),
+                                  GLOBALS->winname,
+                                  GLOBALS->dumpfile_is_modified ? WAVE_SET_TITLE_MODIFIED
+                                                                : WAVE_SET_TITLE_NONE,
+                                  0);
+
         gtk_widget_add_css_class(open_button, "flat");
-        gtk_widget_set_tooltip_text(open_button, "Open Waveform");
+        gtk_widget_set_tooltip_text(open_button, "Open Waveform (Ctrl+T)");
         gtk_accessible_update_property(GTK_ACCESSIBLE(open_button),
                                        GTK_ACCESSIBLE_PROPERTY_LABEL,
                                        "Open Waveform",
@@ -1849,25 +2161,59 @@ savefile_bail:
         g_signal_connect(open_button, "clicked", G_CALLBACK(on_open_waveform_clicked), NULL);
         adw_header_bar_pack_start(ADW_HEADER_BAR(header), open_button);
 
-        if ((GLOBALS->loaded_file_type != MISSING_FILE) &&
-            (GLOBALS->loaded_file_type != DUMPLESS_FILE) && (!GLOBALS->disable_menus)) {
-            GtkWidget *reload_button = gtk_button_new_from_icon_name("view-refresh-symbolic");
+        gtk_button_set_icon_name(GTK_BUTTON(sst_toggle), "sidebar-show-symbolic");
+        gtk_widget_add_css_class(sst_toggle, "flat");
+        gtk_widget_set_tooltip_text(sst_toggle, "Toggle Hierarchy Panel (SST)");
+        gtk_accessible_update_property(GTK_ACCESSIBLE(sst_toggle),
+                                       GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                       "Toggle Hierarchy Panel",
+                                       -1);
+        g_signal_connect(sst_toggle, "toggled", G_CALLBACK(on_sst_toggle_toggled), NULL);
+        adw_header_bar_pack_start(ADW_HEADER_BAR(header), sst_toggle);
+        wave_sst_toggle = sst_toggle;
 
-            gtk_widget_add_css_class(reload_button, "flat");
-            gtk_widget_set_tooltip_text(reload_button, "Reload Waveform");
-            gtk_accessible_update_property(GTK_ACCESSIBLE(reload_button),
-                                           GTK_ACCESSIBLE_PROPERTY_LABEL,
-                                           "Reload Waveform",
-                                           -1);
-            g_signal_connect(reload_button, "clicked", G_CALLBACK(on_reload_clicked), NULL);
-            adw_header_bar_pack_end(ADW_HEADER_BAR(header), reload_button);
+        gtk_widget_add_css_class(shortcuts_button, "flat");
+        gtk_widget_set_tooltip_text(shortcuts_button, "Keyboard Shortcuts");
+        gtk_accessible_update_property(GTK_ACCESSIBLE(shortcuts_button),
+                                       GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                       "Keyboard Shortcuts",
+                                       -1);
+        g_signal_connect(shortcuts_button, "clicked", G_CALLBACK(on_shortcuts_clicked), NULL);
+        adw_header_bar_pack_end(ADW_HEADER_BAR(header), shortcuts_button);
+
+        gtk_widget_add_css_class(theme_button, "flat");
+        gtk_accessible_update_property(GTK_ACCESSIBLE(theme_button),
+                                       GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                       "Toggle Color Scheme",
+                                       -1);
+        g_signal_connect(theme_button, "clicked", G_CALLBACK(on_theme_toggle_clicked), NULL);
+        adw_header_bar_pack_end(ADW_HEADER_BAR(header), theme_button);
+        wave_theme_button = theme_button;
+
+        AdwStyleManager *sm = adw_style_manager_get_default();
+        if (sm) {
+            g_signal_connect_swapped(sm,
+                                     "notify::dark",
+                                     G_CALLBACK(wave_update_theme_button_icon),
+                                     NULL);
         }
+
+        gtk_widget_add_css_class(reload_button, "flat");
+        gtk_widget_set_tooltip_text(reload_button, "Reload Waveform (Shift+Ctrl+R)");
+        gtk_accessible_update_property(GTK_ACCESSIBLE(reload_button),
+                                       GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                       "Reload Waveform",
+                                       -1);
+        g_signal_connect(reload_button, "clicked", G_CALLBACK(on_reload_clicked), NULL);
+        adw_header_bar_pack_end(ADW_HEADER_BAR(header), reload_button);
+        wave_reload_button = reload_button;
 
         gtk_box_append(GTK_BOX(top_bar), header);
 
         if (!GLOBALS->disable_menus) {
             menubar = alt_menu_top(GLOBALS->mainwindow);
             if (menubar) {
+                gtk_widget_add_css_class(menubar, "gtkwave-menubar");
                 gtk_widget_set_hexpand(menubar, TRUE);
                 gtk_box_append(GTK_BOX(top_bar), menubar);
             }
@@ -1877,17 +2223,13 @@ savefile_bail:
 #endif
         }
 
+        GtkWidget *tb = build_toolbar();
+        gtk_box_append(GTK_BOX(top_bar), tb);
+        GLOBALS->missing_file_toolbar = tb;
+
         adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(wave_toolbar_view), top_bar);
 
         whole_table = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-
-        GtkWidget *tb = build_toolbar();
-        gtk_box_append(GTK_BOX(whole_table), tb);
-
-        GLOBALS->missing_file_toolbar = tb;
-        if (GLOBALS->loaded_file_type == MISSING_FILE) {
-            gtk_widget_set_sensitive(GLOBALS->missing_file_toolbar, FALSE);
-        }
 
     } /* of ...if(mainwindow_already_built) */
 
@@ -1928,6 +2270,10 @@ savefile_bail:
         gtk_expander_set_expanded(GTK_EXPANDER(GLOBALS->expanderwindow),
                                   (GLOBALS->sst_expanded == TRUE));
         gtk_expander_set_child(GTK_EXPANDER(GLOBALS->expanderwindow), GLOBALS->sstpane);
+        g_signal_connect(GLOBALS->expanderwindow,
+                         "notify::expanded",
+                         G_CALLBACK(on_expander_expanded_notify),
+                         NULL);
     }
 
     GLOBALS->panedwindow = panedwindow = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
@@ -2071,9 +2417,9 @@ savefile_bail:
         }
 
         if (!GLOBALS->context_tabposition) {
-            gtk_notebook_append_page(GTK_NOTEBOOK(GLOBALS->notebook),
-                                     page_widget,
-                                     gtk_label_new(GLOBALS->loaded_file_name));
+            GtkWidget *tab_label = create_tab_label_widget(GLOBALS->loaded_file_name, page_widget);
+            gtk_notebook_append_page(GTK_NOTEBOOK(GLOBALS->notebook), page_widget, tab_label);
+            gtk_notebook_set_tab_reorderable(GTK_NOTEBOOK(GLOBALS->notebook), page_widget, TRUE);
         } else {
             char buf[40];
 
@@ -2087,6 +2433,7 @@ savefile_bail:
 
     if (mainwindow_already_built) {
         gtk_notebook_set_current_page(GTK_NOTEBOOK(GLOBALS->notebook), GLOBALS->this_context_page);
+        wave_sync_header_actions();
         return (0);
     }
 
@@ -2097,7 +2444,10 @@ savefile_bail:
     gtk_widget_set_hexpand(whole_table, TRUE);
     gtk_widget_set_vexpand(whole_table, TRUE);
 
-    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(wave_toolbar_view), whole_table);
+    wave_toast_overlay = adw_toast_overlay_new();
+    adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(wave_toast_overlay), whole_table);
+    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(wave_toolbar_view), wave_toast_overlay);
+    wave_sync_header_actions();
 
     GwMarker *primary_marker = gw_project_get_primary_marker(GLOBALS->project);
     if (gw_marker_is_enabled(primary_marker)) {

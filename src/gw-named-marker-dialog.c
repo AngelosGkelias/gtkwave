@@ -173,6 +173,12 @@ static void on_time_entry_focus_out(GtkEventControllerFocus *controller, gpointe
 {
     GtkEntry *entry = GTK_ENTRY(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller)));
     GwNamedMarkerDialog *dialog = user_data;
+    const gchar *raw = gtk_editable_get_text(GTK_EDITABLE(entry));
+
+    if (raw == NULL || *raw == '\0') {
+        gtk_widget_remove_css_class(GTK_WIDGET(entry), "error");
+        return;
+    }
 
     GwTime time = 0;
     if (parse_time_entry(entry, dialog, &time)) {
@@ -181,9 +187,10 @@ static void on_time_entry_focus_out(GtkEventControllerFocus *controller, gpointe
 
         reformat_time_simple(buf, time, time_dimension);
 
+        gtk_widget_remove_css_class(GTK_WIDGET(entry), "error");
         gtk_editable_set_text(GTK_EDITABLE(entry), buf);
     } else {
-        gtk_editable_set_text(GTK_EDITABLE(entry), "");
+        gtk_widget_add_css_class(GTK_WIDGET(entry), "error");
     }
 }
 

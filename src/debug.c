@@ -228,15 +228,14 @@ void *realloc_2(void *ptr,
 
     ret = realloc((char *)ptr - 2 * sizeof(void *), size + 2 * sizeof(void *));
 
-    ret2 = (void **)ret;
-    *(ret2 + 0) = NULL;
-    *(ret2 + 1) = GLOBALS->alloc2_chain;
-    if (GLOBALS->alloc2_chain) {
-        *(GLOBALS->alloc2_chain + 0) = ret2;
-    }
-    GLOBALS->alloc2_chain = ret2;
-
     if (ret) {
+        ret2 = (void **)ret;
+        *(ret2 + 0) = NULL;
+        *(ret2 + 1) = GLOBALS->alloc2_chain;
+        if (GLOBALS->alloc2_chain) {
+            *(GLOBALS->alloc2_chain + 0) = ret2;
+        }
+        GLOBALS->alloc2_chain = ret2;
         return ((char *)ret + 2 * sizeof(void *));
     } else {
 #ifdef DEBUG_MALLOC_LINES

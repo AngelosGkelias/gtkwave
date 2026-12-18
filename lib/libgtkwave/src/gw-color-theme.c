@@ -345,7 +345,7 @@ GwWaveformColors *gw_waveform_colors_new_black_and_white(void)
 
     self->marker_primary = GW_COLOR_BLACK;
     self->marker_baseline = GW_COLOR_BLACK;
-    self->marker_named = GW_COLOR_WHITE;
+    self->marker_named = GW_COLOR_BLACK;
 
     self->value_text = GW_COLOR_BLACK;
 

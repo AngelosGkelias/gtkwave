@@ -16,92 +16,85 @@
 #include "strace.h"
 #include <ctype.h>
 
-static int compar_timechain(const void *s1, const void *s2)
-{
-    GwTime key, obj, delta;
-    GwTime *cpos;
-    int rv;
-
-    key = *((GwTime *)s1);
-    obj = *(cpos = (GwTime *)s2);
-
-    if ((obj <= key) && (obj > GLOBALS->max_compare_time_tc_bsearch_c_1)) {
-        GLOBALS->max_compare_time_tc_bsearch_c_1 = obj;
-        GLOBALS->max_compare_pos_tc_bsearch_c_1 = cpos;
-    }
-
-    delta = key - obj;
-    if (delta < 0)
-        rv = -1;
-    else if (delta > 0)
-        rv = 1;
-    else
-        rv = 0;
-
-    return (rv);
-}
-
 int bsearch_timechain(GwTime key)
 {
+    GwTime *arr = GLOBALS->strace_ctx->timearray;
+    int n = GLOBALS->strace_ctx->timearray_size;
+
     GLOBALS->max_compare_time_tc_bsearch_c_1 = -2;
     GLOBALS->max_compare_pos_tc_bsearch_c_1 = NULL;
 
-    if (!GLOBALS->strace_ctx->timearray)
+    if (!arr || n <= 0)
         return (-1);
 
-    if (bsearch(&key,
-                GLOBALS->strace_ctx->timearray,
-                GLOBALS->strace_ctx->timearray_size,
-                sizeof(GwTime),
-                compar_timechain)) {
-        /* nothing, all side effects are in bsearch */
+    int lo = 0;
+    int hi = n - 1;
+    int best = -1;
+
+    while (lo <= hi) {
+        int mid = lo + ((hi - lo) >> 1);
+        GwTime obj = arr[mid];
+
+        if (obj <= key) {
+            best = mid;
+            if (obj == key) {
+                break;
+            }
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+
+    if (best >= 0 && arr[best] > -2) {
+        GLOBALS->max_compare_time_tc_bsearch_c_1 = arr[best];
+        GLOBALS->max_compare_pos_tc_bsearch_c_1 = &arr[best];
     }
 
     if ((!GLOBALS->max_compare_pos_tc_bsearch_c_1) ||
         (GLOBALS->max_compare_time_tc_bsearch_c_1 < GLOBALS->shift_timebase)) {
-        GLOBALS->max_compare_pos_tc_bsearch_c_1 =
-            GLOBALS->strace_ctx->timearray; /* aix bsearch fix */
+        GLOBALS->max_compare_pos_tc_bsearch_c_1 = arr; /* aix bsearch fix */
     }
 
-    return (GLOBALS->max_compare_pos_tc_bsearch_c_1 - GLOBALS->strace_ctx->timearray);
+    return (int)(GLOBALS->max_compare_pos_tc_bsearch_c_1 - arr);
 }
 
 /*****************************************************************************************/
 
-static int compar_histent(const void *s1, const void *s2)
-{
-    GwTime key, obj, delta;
-    GwHistEnt *cpos;
-    int rv;
-
-    key = *((GwTime *)s1);
-    obj = (cpos = (*((GwHistEnt **)s2)))->time;
-
-    if ((obj <= key) && (obj > GLOBALS->max_compare_time_bsearch_c_1)) {
-        GLOBALS->max_compare_time_bsearch_c_1 = obj;
-        GLOBALS->max_compare_pos_bsearch_c_1 = cpos;
-        GLOBALS->max_compare_index = (GwHistEnt **)s2;
-    }
-
-    delta = key - obj;
-    if (delta < 0)
-        rv = -1;
-    else if (delta > 0)
-        rv = 1;
-    else
-        rv = 0;
-
-    return (rv);
-}
-
 GwHistEnt *bsearch_node(GwNode *n, GwTime key)
 {
+    GwHistEnt **arr = n->harray;
+    int count = n->numhist;
+
     GLOBALS->max_compare_time_bsearch_c_1 = -2;
     GLOBALS->max_compare_pos_bsearch_c_1 = NULL;
     GLOBALS->max_compare_index = NULL;
 
-    if (bsearch(&key, n->harray, n->numhist, sizeof(GwHistEnt *), compar_histent)) {
-        /* nothing, all side effects are in bsearch */
+    if (arr && count > 0) {
+        int lo = 0;
+        int hi = count - 1;
+        int best = -1;
+
+        while (lo <= hi) {
+            int mid = lo + ((hi - lo) >> 1);
+            GwTime obj = arr[mid]->time;
+
+            if (obj <= key) {
+                best = mid;
+                if (obj == key) {
+                    break;
+                }
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+
+        if (best >= 0 && arr[best]->time > -2) {
+            GLOBALS->max_compare_time_bsearch_c_1 = arr[best]->time;
+            GLOBALS->max_compare_pos_bsearch_c_1 = arr[best];
+            GLOBALS->max_compare_index = &arr[best];
+        }
     }
 
     if ((!GLOBALS->max_compare_pos_bsearch_c_1) ||
@@ -123,42 +116,40 @@ GwHistEnt *bsearch_node(GwNode *n, GwTime key)
 
 /*****************************************************************************************/
 
-static int compar_vectorent(const void *s1, const void *s2)
-{
-    GwTime key, obj, delta;
-    GwVectorEnt *cpos;
-    int rv;
-
-    key = *((GwTime *)s1);
-    /* obj=(cpos=(*((GwVectorEnt **)s2)))->time+GLOBALS->shift_timebase; */
-
-    obj = (cpos = (*((GwVectorEnt **)s2)))->time;
-
-    if ((obj <= key) && (obj > GLOBALS->vmax_compare_time_bsearch_c_1)) {
-        GLOBALS->vmax_compare_time_bsearch_c_1 = obj;
-        GLOBALS->vmax_compare_pos_bsearch_c_1 = cpos;
-        GLOBALS->vmax_compare_index = (GwVectorEnt **)s2;
-    }
-
-    delta = key - obj;
-    if (delta < 0)
-        rv = -1;
-    else if (delta > 0)
-        rv = 1;
-    else
-        rv = 0;
-
-    return (rv);
-}
-
 GwVectorEnt *bsearch_vector(GwBitVector *b, GwTime key)
 {
+    GwVectorEnt **arr = b->vectors;
+    int count = b->numregions;
+
     GLOBALS->vmax_compare_time_bsearch_c_1 = -2;
     GLOBALS->vmax_compare_pos_bsearch_c_1 = NULL;
     GLOBALS->vmax_compare_index = NULL;
 
-    if (bsearch(&key, b->vectors, b->numregions, sizeof(GwVectorEnt *), compar_vectorent)) {
-        /* nothing, all side effects are in bsearch */
+    if (arr && count > 0) {
+        int lo = 0;
+        int hi = count - 1;
+        int best = -1;
+
+        while (lo <= hi) {
+            int mid = lo + ((hi - lo) >> 1);
+            GwTime obj = arr[mid]->time;
+
+            if (obj <= key) {
+                best = mid;
+                if (obj == key) {
+                    break;
+                }
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+
+        if (best >= 0 && arr[best]->time > -2) {
+            GLOBALS->vmax_compare_time_bsearch_c_1 = arr[best]->time;
+            GLOBALS->vmax_compare_pos_bsearch_c_1 = arr[best];
+            GLOBALS->vmax_compare_index = &arr[best];
+        }
     }
 
     if ((!GLOBALS->vmax_compare_pos_bsearch_c_1) ||

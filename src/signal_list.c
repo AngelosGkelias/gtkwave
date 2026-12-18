@@ -412,6 +412,14 @@ static void render_signal(cairo_t *cr,
     cairo_rectangle(cr, 0, 0, width, GLOBALS->fontheight - 1);
     cairo_fill(cr);
 
+    /* Ensure a subtle 1px row hairline remains visible even in high-contrast
+     * themes where canvas_bg equals row_bg. */
+    if (gw_color_equal(&palette->canvas_bg, &bg_color)) {
+        cairo_set_source_rgba(cr, text_color.r, text_color.g, text_color.b, 0.22);
+        cairo_rectangle(cr, 0, GLOBALS->fontheight - 1, width, 1);
+        cairo_fill(cr);
+    }
+
     if (t->name || subname) {
         int text_x;
         if (((IsGroupBegin(t) || IsGroupEnd(t)) && !HasWave(t)) || GLOBALS->left_justify_sigs) {
@@ -472,6 +480,31 @@ static void render_signals(GwSignalList *signal_list,
             cairo_translate(cr, 0, GLOBALS->fontheight);
 
             t = GiveNextTrace(t);
+        }
+    } else if (GLOBALS->loaded_file_type != MISSING_FILE && width > 80 &&
+               height > GLOBALS->fontheight * 3) {
+        GwColor muted = palette->row_fg;
+        muted.a = 0.55;
+        const char *msg1 = "No signals added";
+        const char *msg2 = "Double-click or drag from SST";
+        int w1 = font_engine_string_measure(GLOBALS->signalfont, msg1);
+        int w2 = font_engine_string_measure(GLOBALS->signalfont, msg2);
+        int cy = (height - GLOBALS->fontheight) / 2;
+
+        XXX_font_engine_draw_string(cr,
+                                    GLOBALS->signalfont,
+                                    &muted,
+                                    MAX(8, (width - w1) / 2),
+                                    cy,
+                                    msg1);
+        if (width >= w2 + 16) {
+            muted.a = 0.4;
+            XXX_font_engine_draw_string(cr,
+                                        GLOBALS->signalfont,
+                                        &muted,
+                                        MAX(8, (width - w2) / 2),
+                                        cy + GLOBALS->fontheight,
+                                        msg2);
         }
     }
 
@@ -732,6 +765,30 @@ static GwTrace *get_trace_for_y(GwSignalList *signal_list, int y)
     return NULL;
 }
 
+static gboolean trace_is_in_list(GwTrace *target)
+{
+    if (target == NULL) {
+        return FALSE;
+    }
+
+    for (GwTrace *t = GLOBALS->traces.first; t != NULL; t = t->t_next) {
+        if (t == target) {
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+static GwTrace *get_valid_cursor(GwSignalList *signal_list)
+{
+    if (signal_list->cursor != NULL && !trace_is_in_list(signal_list->cursor)) {
+        signal_list->cursor = NULL;
+    }
+
+    return signal_list->cursor;
+}
+
 // Selects all traces between a and b (inclusive).
 static void select_range(GwTrace *a, GwTrace *b)
 {
@@ -754,7 +811,9 @@ static void select_range(GwTrace *a, GwTrace *b)
     }
 
     if (from == NULL || to == NULL) {
-        g_error("couldn't determine order of traces");
+        if (b != NULL && trace_is_in_list(b)) {
+            b->flags |= TR_HIGHLIGHT;
+        }
         return;
     }
 
@@ -768,10 +827,6 @@ static void select_range(GwTrace *a, GwTrace *b)
         }
 
         t = t->t_next;
-    };
-
-    if (t != to) {
-        g_error("invalid selection range");
     }
 }
 
@@ -861,8 +916,9 @@ static gboolean button_press_event(GwSignalList *signal_list,
             signal_list->drag.pending = TRUE;
             signal_list->drag.selected = selected;
 
-            if ((state & GDK_SHIFT_MASK) && signal_list->cursor != NULL) {
-                select_range(signal_list->cursor, t);
+            GwTrace *valid_cursor = get_valid_cursor(signal_list);
+            if ((state & GDK_SHIFT_MASK) && valid_cursor != NULL) {
+                select_range(valid_cursor, t);
                 signal_list->dirty = TRUE;
             } else if (!signal_list->drag.selected) {
                 // Highlight trace immediately if trace wasn't previously selected.
@@ -1035,26 +1091,60 @@ static void scroll_down(GwSignalList *signal_list, gboolean page)
     gtk_adjustment_set_value(signal_list->vadjustment, new_value);
 }
 
-// Handle scroll wheel events
+static gdouble signal_list_scroll_accum_y = 0.0;
+
+// Handle scroll wheel and touchpad scroll events
 static gboolean scroll_event(GtkEventControllerScroll *controller,
                              double dx,
                              double dy,
                              gpointer data)
 {
     GwSignalList *signal_list = GW_SIGNAL_LIST(data);
+    GdkScrollUnit unit = gtk_event_controller_scroll_get_unit(controller);
+    GdkModifierType state =
+        gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller));
+    gboolean handled = FALSE;
 
-    (void)controller;
-    (void)dx;
-
-    if (dy < 0.0) {
-        scroll_up(signal_list, FALSE);
-        return GDK_EVENT_STOP;
-    } else if (dy > 0.0) {
-        scroll_down(signal_list, FALSE);
-        return GDK_EVENT_STOP;
+    /* Shift + vertical wheel scrolls horizontally. */
+    if ((state & GDK_SHIFT_MASK) && dx == 0.0 && dy != 0.0) {
+        dx = dy;
+        dy = 0.0;
     }
 
-    return GDK_EVENT_PROPAGATE;
+    if (dx != 0.0) {
+        gdouble hstep = (unit == GDK_SCROLL_UNIT_SURFACE) ? dx : (dx * 32.0);
+        gdouble new_h = gtk_adjustment_get_value(signal_list->hadjustment) + hstep;
+        gdouble max_h = MAX(0.0,
+                            gtk_adjustment_get_upper(signal_list->hadjustment) -
+                                gtk_adjustment_get_page_size(signal_list->hadjustment));
+        gtk_adjustment_set_value(signal_list->hadjustment, CLAMP(new_h, 0.0, max_h));
+        handled = TRUE;
+    }
+
+    if (dy != 0.0) {
+        if (unit == GDK_SCROLL_UNIT_SURFACE) {
+            gdouble row_h = (GLOBALS->fontheight > 0) ? (gdouble)GLOBALS->fontheight : 18.0;
+            signal_list_scroll_accum_y += dy / row_h;
+            gint rows = (gint)signal_list_scroll_accum_y;
+            if (rows != 0) {
+                signal_list_scroll_accum_y -= rows;
+                gdouble new_v = gtk_adjustment_get_value(signal_list->vadjustment) + rows;
+                gtk_adjustment_set_value(signal_list->vadjustment, new_v);
+            }
+            handled = TRUE;
+        } else {
+            signal_list_scroll_accum_y = 0.0;
+            if (dy < 0.0) {
+                scroll_up(signal_list, FALSE);
+                handled = TRUE;
+            } else if (dy > 0.0) {
+                scroll_down(signal_list, FALSE);
+                handled = TRUE;
+            }
+        }
+    }
+
+    return handled ? GDK_EVENT_STOP : GDK_EVENT_PROPAGATE;
 }
 
 // Timer callback to handle automatic scrolling
@@ -1093,8 +1183,9 @@ static void stop_autoscroll(GwSignalList *signal_list)
 // Sets the cursor trace and make sure the trace is visible.
 static void set_cursor(GwSignalList *signal_list, GwTrace *cursor)
 {
-    if (signal_list->cursor != NULL) {
-        signal_list->cursor->flags &= ~TR_HIGHLIGHT;
+    GwTrace *old_cursor = get_valid_cursor(signal_list);
+    if (old_cursor != NULL) {
+        old_cursor->flags &= ~TR_HIGHLIGHT;
     }
 
     signal_list->cursor = cursor;
@@ -1125,8 +1216,9 @@ static gboolean key_press_event(GtkEventControllerKey *controller,
     if (state == GDK_SHIFT_MASK) {
         if (keyval == GDK_KEY_Up || keyval == GDK_KEY_KP_Up) {
             // Shift + Up: Move cursor up one trace
-            if (signal_list->cursor != NULL) {
-                GwTrace *cursor = GivePrevTrace(signal_list->cursor);
+            GwTrace *valid_cursor = get_valid_cursor(signal_list);
+            if (valid_cursor != NULL) {
+                GwTrace *cursor = GivePrevTrace(valid_cursor);
                 if (cursor != NULL) {
                     set_cursor(signal_list, cursor);
                 }
@@ -1136,8 +1228,9 @@ static gboolean key_press_event(GtkEventControllerKey *controller,
             return GDK_EVENT_STOP;
         } else if (keyval == GDK_KEY_Down || keyval == GDK_KEY_KP_Down) {
             // Shift + Down: Move cursor down one trace
-            if (signal_list->cursor != NULL) {
-                GwTrace *cursor = GiveNextTrace(signal_list->cursor);
+            GwTrace *valid_cursor = get_valid_cursor(signal_list);
+            if (valid_cursor != NULL) {
+                GwTrace *cursor = GiveNextTrace(valid_cursor);
                 if (cursor != NULL) {
                     set_cursor(signal_list, cursor);
                 }
@@ -1208,15 +1301,17 @@ static void motion_event(GtkEventControllerMotion *controller, double x, double 
     GLOBALS->cached_mouseover_y = (gint)y;
 }
 
-static int y_to_drop_position(int y)
+static int y_to_drop_position(GwSignalList *signal_list, int y)
 {
     // Shift the position of the drop targets up by one half row height to make
     // it easier to drop items above or below another row.
     int position = (y - GLOBALS->fontheight / 2) / GLOBALS->fontheight;
 
-    // Limit position to the total number of traces.
+    // Limit position to the remaining traces starting from the current scroll offset.
     // Dropping an item on the empty space after the last appends the item at the end of the list.
-    position = CLAMP(position, 0, GLOBALS->traces.visible);
+    int scroll_offset = (int)gtk_adjustment_get_value(signal_list->vadjustment);
+    int max_position = MAX(0, GLOBALS->traces.visible - scroll_offset);
+    position = CLAMP(position, 0, max_position);
 
     return position;
 }
@@ -1301,7 +1396,7 @@ static GdkDragAction drop_motion(GtkDropTarget *target, double x, double y, gpoi
 
     signal_list->drop.action = action;
 
-    int drop_position = y_to_drop_position((int)y);
+    int drop_position = y_to_drop_position(signal_list, (int)y);
     if (signal_list->drop.highlight_position != drop_position) {
         signal_list->drop.highlight_position = drop_position;
         gtk_widget_queue_draw(GTK_WIDGET(signal_list));
@@ -1362,6 +1457,11 @@ static gboolean redraw_after_drop(gpointer data)
 {
     GwSignalList *signal_list = GW_SIGNAL_LIST(data);
 
+    if (!gtk_widget_get_mapped(GTK_WIDGET(signal_list)) ||
+        GLOBALS->signalarea != GTK_WIDGET(signal_list)) {
+        return G_SOURCE_REMOVE;
+    }
+
     redraw_signals_and_waves();
 
     /* Redraw through the widget as well: redraw_signals_and_waves() can be
@@ -1388,7 +1488,7 @@ static gboolean drop_data(GtkDropTarget *target, const GValue *value, double x, 
 
     // Recalculate the drop position (the highlight position may have been
     // cleared by drag-leave).
-    int drop_position = y_to_drop_position((int)y);
+    int drop_position = y_to_drop_position(signal_list, (int)y);
 
     stop_autoscroll(signal_list);
 
@@ -1497,6 +1597,10 @@ static void gw_signal_list_size_allocate(GtkWidget *widget, int width, int heigh
         return;
     }
 
+    if (GLOBALS->signalarea != widget) {
+        return;
+    }
+
     if ((signal_list->last_width != width) || (signal_list->last_height != height)) {
         signal_list->last_width = width;
         signal_list->last_height = height;
@@ -1532,6 +1636,12 @@ static void gw_signal_list_class_init(GwSignalListClass *klass)
 
     object_class->dispose = gw_signal_list_dispose;
     widget_class->size_allocate = gw_signal_list_size_allocate;
+}
+
+static void scroll_value_changed(GwSignalList *signal_list)
+{
+    signal_list->dirty = TRUE;
+    gtk_widget_queue_draw(GTK_WIDGET(signal_list));
 }
 
 static void gw_signal_list_init(GwSignalList *signal_list)
@@ -1582,8 +1692,8 @@ static void gw_signal_list_init(GwSignalList *signal_list)
     g_signal_connect(key, "key-pressed", G_CALLBACK(key_press_event), signal_list);
     gtk_widget_add_controller(widget, key);
 
-    GtkEventController *scroll = gtk_event_controller_scroll_new(
-        GTK_EVENT_CONTROLLER_SCROLL_VERTICAL | GTK_EVENT_CONTROLLER_SCROLL_DISCRETE);
+    GtkEventController *scroll =
+        gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
     g_signal_connect(scroll, "scroll", G_CALLBACK(scroll_event), signal_list);
     gtk_widget_add_controller(widget, scroll);
 
@@ -1607,15 +1717,15 @@ static void gw_signal_list_init(GwSignalList *signal_list)
 
     signal_list->hadjustment = gtk_adjustment_new(0, 0, 0, 0, 0, 0);
     signal_list->vadjustment = gtk_adjustment_new(0, 0, 0, 0, 0, 0);
-    g_object_ref(signal_list->hadjustment);
-    g_object_ref(signal_list->vadjustment);
+    g_object_ref_sink(signal_list->hadjustment);
+    g_object_ref_sink(signal_list->vadjustment);
     g_signal_connect_swapped(signal_list->hadjustment,
                              "value-changed",
-                             G_CALLBACK(gw_signal_list_force_redraw),
+                             G_CALLBACK(scroll_value_changed),
                              signal_list);
     g_signal_connect_swapped(signal_list->vadjustment,
                              "value-changed",
-                             G_CALLBACK(gw_signal_list_force_redraw),
+                             G_CALLBACK(scroll_value_changed),
                              signal_list);
 }
 

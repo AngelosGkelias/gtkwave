@@ -56,15 +56,31 @@ void dnd_error(void)
 static gboolean signalarea_pointer_inside = FALSE;
 static gdouble signalarea_pointer_x = 0.0;
 static gdouble signalarea_pointer_y = 0.0;
+static gboolean signalarea_mouseover_shown = FALSE;
 
 static void signalarea_pointer_update(gdouble x, gdouble y)
 {
+    gint ix = (gint)x;
+    gint iy = (gint)y;
+    gboolean moved = (!signalarea_pointer_inside) || (ix != (gint)signalarea_pointer_x) ||
+                     (iy != (gint)signalarea_pointer_y);
+
     signalarea_pointer_inside = TRUE;
     signalarea_pointer_x = x;
     signalarea_pointer_y = y;
 
-    GLOBALS->cached_mouseover_x = (gint)x;
-    GLOBALS->cached_mouseover_y = (gint)y;
+    GLOBALS->cached_mouseover_x = ix;
+    GLOBALS->cached_mouseover_y = iy;
+
+    if (moved) {
+        if (signalarea_mouseover_shown) {
+            signalarea_mouseover_shown = FALSE;
+            move_mouseover_sigs(NULL, 0, 0, GW_TIME_CONSTANT(0));
+        }
+        if (GLOBALS->mouseover_counter > 0) {
+            GLOBALS->mouseover_counter = 0;
+        }
+    }
 }
 
 static void signalarea_enter_event(GtkEventControllerMotion *controller,
@@ -95,6 +111,7 @@ static void signalarea_leave_event(GtkEventControllerMotion *controller, gpointe
     (void)data;
 
     signalarea_pointer_inside = FALSE;
+    signalarea_mouseover_shown = FALSE;
     GLOBALS->mouseover_counter = 0;
 
     /* Don't leave a stale preview popover floating over the SST or waveform
@@ -160,8 +177,16 @@ static gboolean mouseover_timer(gpointer dummy)
         return (TRUE); /* mouseover is up in wave window so don't bother */
 
     if (!signalarea_pointer_inside) {
-        move_mouseover_sigs(NULL, 0, 0, GW_TIME_CONSTANT(0));
+        if (signalarea_mouseover_shown) {
+            signalarea_mouseover_shown = FALSE;
+            move_mouseover_sigs(NULL, 0, 0, GW_TIME_CONSTANT(0));
+        }
         GLOBALS->mouseover_counter = 0;
+        return (TRUE);
+    }
+
+    /* Already showing mouseover for the stationary pointer: don't churn at 10 Hz. */
+    if (signalarea_mouseover_shown) {
         return (TRUE);
     }
 
@@ -177,11 +202,11 @@ static gboolean mouseover_timer(gpointer dummy)
     const gint s_height = gtk_widget_get_height(GLOBALS->signalarea);
 
     if (!((x >= 0) && (x < s_width) && (y >= 0) && (y < s_height))) {
+        signalarea_mouseover_shown = FALSE;
         move_mouseover_sigs(NULL, 0, 0, GW_TIME_CONSTANT(0));
         GLOBALS->mouseover_counter = 0;
     } else if (GLOBALS->mouseover_counter >= 10) {
-        int num_traces_displayable =
-            gtk_widget_get_height(GLOBALS->wavearea) / (GLOBALS->fontheight);
+        int num_traces_displayable = s_height / (GLOBALS->fontheight);
         int yr = (int)y;
         int i;
         GwTrace *t = NULL;
@@ -280,7 +305,9 @@ static gboolean mouseover_timer(gpointer dummy)
                                 GLOBALS->cached_mouseover_x,
                                 GLOBALS->cached_mouseover_y,
                                 primary_pos);
+            signalarea_mouseover_shown = TRUE;
         } else {
+            signalarea_mouseover_shown = FALSE;
             move_mouseover_sigs(NULL, 0, 0, GW_TIME_CONSTANT(0));
         }
     }
@@ -299,6 +326,14 @@ static gboolean mouseover_timer(gpointer dummy)
 /***  gtkwave click routines turned on with "use_standard_clicking"=0   ***/
 /**************************************************************************/
 
+static void mouseover_timer_cleanup(gpointer data)
+{
+    guint timer_id = GPOINTER_TO_UINT(data);
+    if (timer_id != 0) {
+        g_source_remove(timer_id);
+    }
+}
+
 GtkWidget *create_signalwindow(void)
 {
     GLOBALS->signalarea = gw_signal_list_new();
@@ -311,7 +346,11 @@ GtkWidget *create_signalwindow(void)
     g_signal_connect(motion, "leave", G_CALLBACK(signalarea_leave_event), NULL);
     gtk_widget_add_controller(GLOBALS->signalarea, motion);
 
-    g_timeout_add(100, mouseover_timer, NULL);
+    guint timer_id = g_timeout_add(100, mouseover_timer, NULL);
+    g_object_set_data_full(G_OBJECT(GLOBALS->signalarea),
+                           "gtkwave-mouseover-timer",
+                           GUINT_TO_POINTER(timer_id),
+                           mouseover_timer_cleanup);
 
     GtkAdjustment *hslider = gw_signal_list_get_hadjustment(GW_SIGNAL_LIST(GLOBALS->signalarea));
     GtkWidget *hscroll = gtk_scrollbar_new(GTK_ORIENTATION_HORIZONTAL, hslider);
@@ -335,7 +374,8 @@ void redraw_signals_and_waves(void)
 
     UpdateTracesVisible();
 
-    MaxSignalLength();
+    /* gw_signal_list_force_redraw() invokes MaxSignalLength() and updates
+     * scroll bounds once; avoid calling MaxSignalLength() twice per redraw. */
     gw_signal_list_force_redraw(GW_SIGNAL_LIST(GLOBALS->signalarea));
     gw_wave_view_force_redraw(GW_WAVE_VIEW(GLOBALS->wavearea));
 }

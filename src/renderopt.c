@@ -13,6 +13,7 @@
 #include "print.h"
 #include "menu.h"
 #include <errno.h>
+#include <adwaita.h>
 
 #ifdef WAVE_GTK_UNIX_PRINT
 #include <gtk/gtkunixprint.h>
@@ -184,34 +185,39 @@ static void pdf_print_cleanup(GtkWidget *widget, gpointer data)
                 unlink(*GLOBALS->fileselbox_text);
                 errno = 0;
             } else {
-                char *sysname = malloc_2(7 + 1 + len + 3 + 1 + len + 1);
-                int rc;
-
 #ifdef MAC_INTEGRATION
-                sprintf(sysname,
-                        "pstopdf" /* 7 */
+                const char *tool = "pstopdf";
 #else
-                sprintf(sysname,
-                        "ps2pdf" /* 6 */
+                const char *tool = "ps2pdf";
 #endif
-                        " " /* 1 */
-                        "%s" /* len + 3 */
-                        " " /* 1 */
-                        "%s" /* len */
-                        ,
-                        zname,
-                        *GLOBALS->fileselbox_text);
+                char *argv[] = {(char *)tool, zname, *GLOBALS->fileselbox_text, NULL};
+                int wait_status = 0;
+                GError *spawn_err = NULL;
+
                 print_ps_image(wave2,
                                px[GLOBALS->page_size_type_renderopt_c_1],
                                py[GLOBALS->page_size_type_renderopt_c_1]);
                 fclose(wave2);
                 fclose(wave);
-                rc = system(sysname);
-                if (rc) {
-                    printf("GTKWAVE | ERROR: rc for '%s' = %d\n", sysname, rc);
+
+                if (!g_spawn_sync(NULL,
+                                  argv,
+                                  NULL,
+                                  G_SPAWN_SEARCH_PATH,
+                                  NULL,
+                                  NULL,
+                                  NULL,
+                                  NULL,
+                                  &wait_status,
+                                  &spawn_err) ||
+                    !g_spawn_check_wait_status(wait_status, &spawn_err)) {
+                    fprintf(stderr,
+                            "GTKWAVE | ERROR: %s failed: %s\n",
+                            tool,
+                            spawn_err ? spawn_err->message : "unknown error");
+                    g_clear_error(&spawn_err);
                     unlink(*GLOBALS->fileselbox_text);
                 }
-                free_2(sysname);
                 unlink(zname);
             }
 
@@ -452,6 +458,37 @@ static void exit_clicked(GtkButton *button, gpointer user_data)
     }
 }
 
+static gboolean renderbox_key_pressed(GtkEventControllerKey *controller,
+                                      guint keyval,
+                                      guint keycode,
+                                      GdkModifierType state,
+                                      gpointer data)
+{
+    (void)controller;
+    (void)keycode;
+    (void)state;
+    (void)data;
+
+    if (keyval == GDK_KEY_Escape) {
+        exit_clicked(NULL, NULL);
+        return GDK_EVENT_STOP;
+    }
+
+    return GDK_EVENT_PROPAGATE;
+}
+
+static GtkWidget *renderbox_labeled_column(const char *label_text, GtkWidget *widget)
+{
+    GtkWidget *col = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    GtkWidget *label = gtk_label_new(label_text);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0);
+    gtk_widget_add_css_class(label, "dim-label");
+    gtk_widget_add_css_class(label, "caption");
+    gtk_box_append(GTK_BOX(col), label);
+    gtk_box_append(GTK_BOX(col), widget);
+    return col;
+}
+
 void renderbox(const char *title)
 {
     GtkWidget *window, *vbox, *hbox, *small_hbox;
@@ -538,8 +575,8 @@ void renderbox(const char *title)
 
     GLOBALS->is_active_renderopt_c_3 = 1;
 
-    /* create a new window */
-    window = gtk_window_new();
+    /* create a new AdwWindow */
+    window = adw_window_new();
     GLOBALS->window_renderopt_c_6 = window;
 
     if (GLOBALS->disable_window_manager) {
@@ -547,26 +584,34 @@ void renderbox(const char *title)
     }
 
     gtk_window_set_title(GTK_WINDOW(window), title);
-    gtk_window_set_default_size(GTK_WINDOW(window), 420, -1);
+    gtk_window_set_default_size(GTK_WINDOW(window), 460, -1);
     gtk_window_set_resizable(GTK_WINDOW(window), FALSE);
+    gtk_window_set_destroy_with_parent(GTK_WINDOW(window), TRUE);
 
     if (GLOBALS->mainwindow != NULL && !GLOBALS->disable_window_manager) {
         gtk_window_set_transient_for(GTK_WINDOW(window), GTK_WINDOW(GLOBALS->mainwindow));
     }
+
+    GtkEventController *key = gtk_event_controller_key_new();
+    g_signal_connect(key, "key-pressed", G_CALLBACK(renderbox_key_pressed), NULL);
+    gtk_widget_add_controller(window, key);
 
     gtkwave_signal_connect(window,
                            "close-request",
                            G_CALLBACK(renderbox_close_request),
                            NULL);
 
-    vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-    gtk_widget_set_margin_top(vbox, 12);
-    gtk_widget_set_margin_bottom(vbox, 12);
-    gtk_widget_set_margin_start(vbox, 12);
-    gtk_widget_set_margin_end(vbox, 12);
-    gtk_window_set_child(GTK_WINDOW(window), vbox);
+    GtkWidget *toolbar_view = adw_toolbar_view_new();
+    GtkWidget *header = adw_header_bar_new();
+    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar_view), header);
 
-    small_hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
+    gtk_widget_set_margin_top(vbox, 14);
+    gtk_widget_set_margin_bottom(vbox, 16);
+    gtk_widget_set_margin_start(vbox, 16);
+    gtk_widget_set_margin_end(vbox, 16);
+
+    small_hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
     gtk_box_set_homogeneous(GTK_BOX(small_hbox), TRUE);
 
     GtkWidget *dropdown = dropdown_new(render_targets,
@@ -585,7 +630,8 @@ void renderbox(const char *title)
     gtk_drop_down_set_selected(GTK_DROP_DOWN(dropdown), 0);
 
     gtk_widget_set_hexpand(dropdown, TRUE);
-    gtk_box_append(GTK_BOX(small_hbox), dropdown);
+    gtk_widget_set_tooltip_text(dropdown, "Output file format or print target");
+    gtk_box_append(GTK_BOX(small_hbox), renderbox_labeled_column("Format", dropdown));
     gtkwave_signal_connect(dropdown,
                            "notify::selected",
                            G_CALLBACK(render_clicked),
@@ -601,7 +647,8 @@ void renderbox(const char *title)
     gtk_drop_down_set_selected(GTK_DROP_DOWN(dropdown), 0);
 
     gtk_widget_set_hexpand(dropdown, TRUE);
-    gtk_box_append(GTK_BOX(small_hbox), dropdown);
+    gtk_widget_set_tooltip_text(dropdown, "Paper dimensions for rendered output");
+    gtk_box_append(GTK_BOX(small_hbox), renderbox_labeled_column("Page Size", dropdown));
     gtkwave_signal_connect(dropdown,
                            "notify::selected",
                            G_CALLBACK(pagesize_clicked),
@@ -617,7 +664,8 @@ void renderbox(const char *title)
     gtk_drop_down_set_selected(GTK_DROP_DOWN(dropdown), 0);
 
     gtk_widget_set_hexpand(dropdown, TRUE);
-    gtk_box_append(GTK_BOX(small_hbox), dropdown);
+    gtk_widget_set_tooltip_text(dropdown, "Render full page width or minimal margins");
+    gtk_box_append(GTK_BOX(small_hbox), renderbox_labeled_column("Page Mode", dropdown));
     gtkwave_signal_connect(dropdown,
                            "notify::selected",
                            G_CALLBACK(rendertype_clicked),
@@ -625,23 +673,24 @@ void renderbox(const char *title)
 
     gtk_box_append(GTK_BOX(vbox), small_hbox);
 
-    hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    gtk_box_set_homogeneous(GTK_BOX(hbox), TRUE);
-    gtk_widget_set_margin_top(hbox, 6);
+    hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(hbox, GTK_ALIGN_END);
+    gtk_widget_set_margin_top(hbox, 4);
+
+    button2 = gtk_button_new_with_label("Close");
+    gtkwave_signal_connect(button2, "clicked", G_CALLBACK(exit_clicked), NULL);
+    gtk_box_append(GTK_BOX(hbox), button2);
 
     button1 = gtk_button_new_with_label("Select Output File");
-    gtk_widget_set_size_request(button1, 100, -1);
+    gtk_widget_add_css_class(button1, "suggested-action");
     gtkwave_signal_connect(button1, "clicked", G_CALLBACK(ok_clicked), NULL);
     gtk_widget_set_receives_default(button1, TRUE);
     gtk_box_append(GTK_BOX(hbox), button1);
 
-    button2 = gtk_button_new_with_label("Exit");
-    gtk_widget_set_size_request(button2, 100, -1);
-    gtkwave_signal_connect(button2, "clicked", G_CALLBACK(exit_clicked), NULL);
-    gtk_widget_set_receives_default(button2, TRUE);
-    gtk_box_append(GTK_BOX(hbox), button2);
-
     gtk_box_append(GTK_BOX(vbox), hbox);
+
+    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar_view), vbox);
+    adw_window_set_content(ADW_WINDOW(window), toolbar_view);
 
     gtk_window_set_default_widget(GTK_WINDOW(window), button1);
     gtk_window_present(GTK_WINDOW(window));

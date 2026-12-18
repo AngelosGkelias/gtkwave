@@ -40,6 +40,8 @@ GtkWidget *create_wavewindow(void);
 GtkWidget *create_signalwindow(void);
 
 void wave_gtk_window_set_title(GtkWindow *window, const gchar *title, int typ, int pct);
+void wave_show_toast(const char *message);
+void wave_show_shortcuts_window(void);
 
 /* Get/set the current size of the window.  */
 extern void get_window_size(int *x, int *y);

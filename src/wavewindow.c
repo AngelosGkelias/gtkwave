@@ -37,7 +37,6 @@ static const GdkModifierType bmask[4] = {0,
 /******************************************************************/
 
 /******************************************************************/
-static int gesture_filter_set = 0; /* to prevent floods of gesture events before next draw */
 static int gesture_filter_cnt = 0; /* to prevent floods of gesture events before next draw */
 static int gesture_in_zoom = 0; /* for suppression of filtering of redraws: indicates zoom state
                                    change, service_hslider() decrements this */
@@ -341,8 +340,6 @@ static
 {
     (void)data;
 
-    sync_marker();
-
     gw_wave_view_force_redraw(GW_WAVE_VIEW(GLOBALS->wavearea));
 
     GLOBALS->old_wvalue = gtk_adjustment_get_value(sadj);
@@ -350,16 +347,7 @@ static
 
 void button_press_release_common(void)
 {
-    MaxSignalLength();
-
-    {
-        char signalwindow_width_dirty = GLOBALS->signalwindow_width_dirty;
-        sync_marker();
-        if (!signalwindow_width_dirty && GLOBALS->signalwindow_width_dirty) {
-            MaxSignalLength_2(1);
-        }
-    }
-
+    sync_marker();
     gw_signal_list_force_redraw(GW_SIGNAL_LIST(GLOBALS->signalarea));
 }
 
@@ -537,9 +525,9 @@ static gboolean motion_notify_common(gdouble xin, gdouble yin, GdkModifierType s
         } else if (raw_x > GLOBALS->wavewidth) {
             if (GLOBALS->wave_scrolling)
                 if (GLOBALS->tims.start != GLOBALS->tims.last) {
-                    gfloat pageinc;
+                    gdouble pageinc;
 
-                    pageinc = (gfloat)(((gdouble)GLOBALS->wavewidth) * GLOBALS->nspx);
+                    pageinc = ((gdouble)GLOBALS->wavewidth) * GLOBALS->nspx;
 
                     if (GLOBALS->nsperframe < 10) {
                         GLOBALS->tims.start += GLOBALS->nsperframe;
@@ -574,11 +562,8 @@ static gboolean motion_notify_common(gdouble xin, gdouble yin, GdkModifierType s
     }
 
     pixstep = ((gdouble)GLOBALS->nsperframe) / ((gdouble)GLOBALS->pixelsperframe);
-    newcurr = GLOBALS->tims.start + (offset = x * pixstep);
-    if ((offset - ((int)offset)) > 0.5) /* round to nearest integer ns */
-    {
-        newcurr++;
-    }
+    offset = x * pixstep;
+    newcurr = GLOBALS->tims.start + (GwTime)floor(offset + 0.5);
 
     if (newcurr > GLOBALS->tims.last)
         newcurr = GLOBALS->tims.last;
@@ -680,29 +665,54 @@ static void wavearea_motion_event(GtkEventControllerMotion *controller,
     motion_notify_common(x, y, state);
 }
 
-static void alternate_y_scroll(int delta)
+static void wavearea_scroll_vertical_rows(gdouble delta_rows)
 {
-    printf("WARNING: alternalte_y_scroll disabled\n");
-#if 0
-GtkAdjustment *wadj=GTK_ADJUSTMENT(GLOBALS->wave_vslider);
-int value = (int)gtk_adjustment_get_value(wadj);
-int target = value + delta;
+    if (!GLOBALS->signalarea || delta_rows == 0.0) {
+        return;
+    }
 
-GtkAllocation allocation;
-gtk_widget_get_allocation(GLOBALS->signalarea, &allocation);
+    GtkAdjustment *vadj = gw_signal_list_get_vadjustment(GW_SIGNAL_LIST(GLOBALS->signalarea));
+    if (!vadj) {
+        return;
+    }
 
-int num_traces_displayable=(allocation.height)/(GLOBALS->fontheight);
-num_traces_displayable--;   /* for the time trace that is always there */
+    gdouble lower = gtk_adjustment_get_lower(vadj);
+    gdouble upper = gtk_adjustment_get_upper(vadj);
+    gdouble page = gtk_adjustment_get_page_size(vadj);
+    gdouble max_val = MAX(lower, upper - page);
+    gdouble target = CLAMP(gtk_adjustment_get_value(vadj) + delta_rows, lower, max_val);
 
-if(target > GLOBALS->traces.visible - num_traces_displayable) target = GLOBALS->traces.visible - num_traces_displayable;
+    gtk_adjustment_set_value(vadj, target);
+}
 
-if(target < 0) target = 0;
+static void wavearea_pan_by_time(GwTime delta_time)
+{
+    if (delta_time == 0 || !GLOBALS->wave_hslider) {
+        return;
+    }
 
-gtk_adjustment_set_value(wadj, target);
+    GwTime page = (GwTime)(((gdouble)GLOBALS->wavewidth) * GLOBALS->nspx);
+    GwTime max_start = GLOBALS->tims.last - page + 1;
+    if (max_start < GLOBALS->tims.first) {
+        max_start = GLOBALS->tims.first;
+    }
 
-g_signal_emit_by_name (wadj, "changed"); /* force bar update */
-g_signal_emit_by_name (wadj, "value_changed"); /* force text update */
-#endif
+    GwTime target = GLOBALS->tims.start + delta_time;
+    if (target < GLOBALS->tims.first) {
+        target = GLOBALS->tims.first;
+    } else if (target > max_start) {
+        target = max_start;
+    }
+
+    if (target == GLOBALS->tims.start) {
+        return;
+    }
+
+    GLOBALS->tims.start = target;
+    GLOBALS->tims.laststart = target;
+    GLOBALS->tims.timecache = target;
+    gtk_adjustment_set_value(GTK_ADJUSTMENT(GLOBALS->wave_hslider), (gdouble)target);
+    gw_wave_view_force_redraw(GW_WAVE_VIEW(GLOBALS->wavearea));
 }
 
 /*
@@ -758,58 +768,66 @@ void alt_move_right(gboolean fine_scroll)
     DEBUG(printf("Alternate move right\n"));
 }
 
-void alt_zoom_out(GtkWidget *text, gpointer data)
+/* Zoom around an exact screen X coordinate so the timestamp under the pointer
+ * stays visually anchored instead of jumping to the viewport center. */
+static void wavearea_zoom_at_x(gdouble new_zoom, gdouble anchor_x)
 {
-    (void)text;
-    (void)data;
-
-    GwTime middle = 0, width;
-    GwTime marker = GLOBALS->cached_currenttimeval_currenttime_c_1;
-    /* Zoom on mouse cursor, not marker */
-
-    if (GLOBALS->do_zoom_center) {
-        if ((marker < 0) || (marker < GLOBALS->tims.first) || (marker > GLOBALS->tims.last)) {
-            if (GLOBALS->tims.end > GLOBALS->tims.last)
-                GLOBALS->tims.end = GLOBALS->tims.last;
-
-            middle = (GLOBALS->tims.start / 2) + (GLOBALS->tims.end / 2);
-            if ((GLOBALS->tims.start & 1) && (GLOBALS->tims.end & 1))
-                middle++;
-        } else {
-            middle = marker;
-        }
+    if (GLOBALS->wavewidth < 1) {
+        return;
     }
 
-    GLOBALS->tims.prevzoom = GLOBALS->tims.zoom;
+    if (new_zoom > 0.0) {
+        new_zoom = 0.0;
+    }
 
-#ifdef WAVE_CTRL_SCROLL_ZOOM_FACTOR
-    GLOBALS->tims.zoom -= WAVE_CTRL_SCROLL_ZOOM_FACTOR;
-#else
-    GLOBALS->tims.zoom--;
-#endif
+    gdouble clamped_x = CLAMP(anchor_x, 0.0, (gdouble)(GLOBALS->wavewidth - 1));
+    gboolean use_anchor =
+        (anchor_x >= 0.0) && (anchor_x < (gdouble)GLOBALS->wavewidth);
+    GwTime anchor_time;
+
+    if (use_anchor) {
+        anchor_time = GLOBALS->tims.start + (GwTime)floor(clamped_x * GLOBALS->nspx + 0.5);
+    } else {
+        GwTime end = MIN(GLOBALS->tims.end, GLOBALS->tims.last);
+        anchor_time = (GLOBALS->tims.start / 2) + (end / 2);
+        clamped_x = (gdouble)GLOBALS->wavewidth * 0.5;
+    }
+
+    anchor_time = CLAMP(anchor_time, GLOBALS->tims.first, GLOBALS->tims.last);
+
+    GLOBALS->tims.prevzoom = GLOBALS->tims.zoom;
+    GLOBALS->tims.zoom = new_zoom;
     calczoom(GLOBALS->tims.zoom);
 
     if (GLOBALS->do_zoom_center) {
-        width = (GwTime)(((gdouble)GLOBALS->wavewidth) * GLOBALS->nspx);
-        GLOBALS->tims.start = time_trunc(middle - (width / 2));
-        if (GLOBALS->tims.start + width > GLOBALS->tims.last)
+        GwTime width = (GwTime)(((gdouble)GLOBALS->wavewidth) * GLOBALS->nspx);
+        GLOBALS->tims.start = time_trunc(anchor_time - (GwTime)floor(clamped_x * GLOBALS->nspx + 0.5));
+        if (GLOBALS->tims.start + width > GLOBALS->tims.last) {
             GLOBALS->tims.start = time_trunc(GLOBALS->tims.last - width);
-
-        if (GLOBALS->tims.start < GLOBALS->tims.first)
+        }
+        if (GLOBALS->tims.start < GLOBALS->tims.first) {
             GLOBALS->tims.start = GLOBALS->tims.first;
-
-        gtk_adjustment_set_value(GTK_ADJUSTMENT(GLOBALS->wave_hslider),
-                                 GLOBALS->tims.timecache = GLOBALS->tims.start);
+        }
+        GLOBALS->tims.timecache = GLOBALS->tims.start;
     } else {
         GLOBALS->tims.timecache = 0;
     }
 
     fix_wavehadj();
+    service_hslider(NULL, NULL);
+}
 
-    g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider), "changed"); /* force zoom update */
-    g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider),
-                          "value_changed"); /* force zoom update */
+void alt_zoom_out(GtkWidget *text, gpointer data)
+{
+    (void)text;
+    (void)data;
 
+#ifdef WAVE_CTRL_SCROLL_ZOOM_FACTOR
+    gdouble step = WAVE_CTRL_SCROLL_ZOOM_FACTOR;
+#else
+    gdouble step = 1.0;
+#endif
+    wavearea_zoom_at_x(GLOBALS->tims.zoom - step, wavearea_pointer_x);
     DEBUG(printf("Alternate Zoom out\n"));
 }
 
@@ -818,61 +836,20 @@ void alt_zoom_in(GtkWidget *text, gpointer data)
     (void)text;
     (void)data;
 
-    if (GLOBALS->tims.zoom < 0) /* otherwise it's ridiculous and can cause */
-    { /* overflow problems in the scope          */
-        GwTime middle = 0, width;
-        GwTime marker = GLOBALS->cached_currenttimeval_currenttime_c_1;
-        /* Zoom on mouse cursor, not marker */
-
-        if (GLOBALS->do_zoom_center) {
-            if ((marker < 0) || (marker < GLOBALS->tims.first) || (marker > GLOBALS->tims.last)) {
-                if (GLOBALS->tims.end > GLOBALS->tims.last)
-                    GLOBALS->tims.end = GLOBALS->tims.last;
-
-                middle = (GLOBALS->tims.start / 2) + (GLOBALS->tims.end / 2);
-                if ((GLOBALS->tims.start & 1) && (GLOBALS->tims.end & 1))
-                    middle++;
-            } else {
-                middle = marker;
-            }
-        }
-
-        GLOBALS->tims.prevzoom = GLOBALS->tims.zoom;
-
+    if (GLOBALS->tims.zoom < 0) /* otherwise it's ridiculous and can cause overflow problems */
+    {
 #ifdef WAVE_CTRL_SCROLL_ZOOM_FACTOR
-        GLOBALS->tims.zoom += WAVE_CTRL_SCROLL_ZOOM_FACTOR;
+        gdouble step = WAVE_CTRL_SCROLL_ZOOM_FACTOR;
 #else
-        GLOBALS->tims.zoom++;
+        gdouble step = 1.0;
 #endif
-        calczoom(GLOBALS->tims.zoom);
-
-        if (GLOBALS->do_zoom_center) {
-            width = (GwTime)(((gdouble)GLOBALS->wavewidth) * GLOBALS->nspx);
-            GLOBALS->tims.start = time_trunc(middle - (width / 2));
-            if (GLOBALS->tims.start + width > GLOBALS->tims.last)
-                GLOBALS->tims.start = time_trunc(GLOBALS->tims.last - width);
-
-            if (GLOBALS->tims.start < GLOBALS->tims.first)
-                GLOBALS->tims.start = GLOBALS->tims.first;
-
-            gtk_adjustment_set_value(GTK_ADJUSTMENT(GLOBALS->wave_hslider),
-                                     GLOBALS->tims.timecache = GLOBALS->tims.start);
-        } else {
-            GLOBALS->tims.timecache = 0;
-        }
-
-        fix_wavehadj();
-
-        g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider),
-                              "changed"); /* force zoom update */
-        g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider),
-                              "value_changed"); /* force zoom update */
-
+        wavearea_zoom_at_x(GLOBALS->tims.zoom + step, wavearea_pointer_x);
         DEBUG(printf("Alternate zoom in\n"));
     }
 }
 
-static gdouble wavearea_scroll_accum = 0.0;
+static gdouble wavearea_scroll_accum_y = 0.0;
+static gdouble wavearea_scroll_accum_x = 0.0;
 
 static gboolean scroll_event(GtkEventControllerScroll *controller,
                              gdouble delta_x,
@@ -881,31 +858,74 @@ static gboolean scroll_event(GtkEventControllerScroll *controller,
 {
     GdkModifierType state;
     GdkScrollUnit unit;
-    gint steps = 0;
-    gint i;
 
-    (void)delta_x;
     (void)user_data;
 
     DEBUG(printf("Mouse Scroll Event\n"));
 
     unit = gtk_event_controller_scroll_get_unit(controller);
+    state = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller));
 
-    if ((unit == GDK_SCROLL_UNIT_SURFACE) || (unit == GDK_SCROLL_UNIT_WHEEL)) {
-        /* Smooth devices send many small deltas, classic wheels send one per
-         * detent.  Accumulate so that one logical step is performed per wheel
-         * notch and per surface-pixel threshold for touchpads. */
-        wavearea_scroll_accum += delta_y;
-
-        if (fabs(wavearea_scroll_accum) < 1.0) {
+    /* Precision touchpads report pixel deltas in GDK_SCROLL_UNIT_SURFACE:
+     * - Horizontal 2-finger drag pans time smoothly pixel-for-pixel.
+     * - Vertical 2-finger drag scrolls traces vertically.
+     * - Ctrl + vertical drag zooms smoothly around the pointer. */
+    if (unit == GDK_SCROLL_UNIT_SURFACE) {
+        if (state & GDK_CONTROL_MASK) {
+            if (delta_y != 0.0) {
+                gdouble zoom_delta = -delta_y / 120.0;
+                wavearea_zoom_at_x(GLOBALS->tims.zoom + zoom_delta, wavearea_pointer_x);
+            }
             return GDK_EVENT_STOP;
         }
 
-        steps = (gint)wavearea_scroll_accum;
-        wavearea_scroll_accum -= steps;
+        if (delta_x != 0.0) {
+            wavearea_scroll_accum_x += delta_x * GLOBALS->nspx;
+            GwTime dt = (GwTime)wavearea_scroll_accum_x;
+            if (dt != 0) {
+                wavearea_scroll_accum_x -= (gdouble)dt;
+                wavearea_pan_by_time(dt);
+            }
+        }
+
+        if (delta_y != 0.0) {
+            gdouble row_h = (GLOBALS->fontheight > 0) ? (gdouble)GLOBALS->fontheight : 18.0;
+            wavearea_scroll_accum_y += delta_y / row_h;
+            gint rows = (gint)wavearea_scroll_accum_y;
+            if (rows != 0) {
+                wavearea_scroll_accum_y -= (gdouble)rows;
+                wavearea_scroll_vertical_rows((gdouble)rows);
+            }
+        }
+
+        return GDK_EVENT_STOP;
+    }
+
+    /* Mouse wheel (discrete detents or wheel units). */
+    wavearea_scroll_accum_x = 0.0;
+
+    if (delta_x != 0.0 && !(state & (GDK_CONTROL_MASK | GDK_ALT_MASK))) {
+        if (delta_x < 0.0) {
+            alt_move_left((state & GDK_SHIFT_MASK) != 0);
+        } else {
+            alt_move_right((state & GDK_SHIFT_MASK) != 0);
+        }
+        if (delta_y == 0.0) {
+            return GDK_EVENT_STOP;
+        }
+    }
+
+    gint steps = 0;
+    if (unit == GDK_SCROLL_UNIT_WHEEL) {
+        wavearea_scroll_accum_y += delta_y;
+        if (fabs(wavearea_scroll_accum_y) < 1.0) {
+            return GDK_EVENT_STOP;
+        }
+        steps = (gint)wavearea_scroll_accum_y;
+        wavearea_scroll_accum_y -= steps;
         steps = CLAMP(steps, -3, 3);
     } else {
-        wavearea_scroll_accum = 0.0;
+        wavearea_scroll_accum_y = 0.0;
         steps = (delta_y > 0.0) ? 1 : ((delta_y < 0.0) ? -1 : 0);
     }
 
@@ -913,9 +933,7 @@ static gboolean scroll_event(GtkEventControllerScroll *controller,
         return GDK_EVENT_STOP;
     }
 
-    state = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller));
-
-    for (i = 0; i < ABS(steps); i++) {
+    for (gint i = 0; i < ABS(steps); i++) {
         gboolean up = steps < 0;
 
         if (state & GDK_CONTROL_MASK) {
@@ -933,11 +951,11 @@ static gboolean scroll_event(GtkEventControllerScroll *controller,
                 service_right_edge(NULL, 0);
             }
         } else {
-            /* wheel alone - scroll part of a page along */
+            /* Classic wheel pan along time axis (Shift gives finer steps). */
             if (up) {
-                alt_move_left((state & GDK_SHIFT_MASK) != 0); /* finer scroll if shift */
+                alt_move_left((state & GDK_SHIFT_MASK) != 0);
             } else {
-                alt_move_right((state & GDK_SHIFT_MASK) != 0); /* finer scroll if shift */
+                alt_move_right((state & GDK_SHIFT_MASK) != 0);
             }
         }
     }
@@ -947,6 +965,10 @@ static gboolean scroll_event(GtkEventControllerScroll *controller,
 
 static void button_press_common(gdouble x, gdouble y, guint button, GdkModifierType state)
 {
+    if (GLOBALS->wavearea != NULL) {
+        gtk_widget_grab_focus(GLOBALS->wavearea);
+    }
+
     if ((button == 1) || ((button == 3) && (!GLOBALS->in_button_press_wavewindow_c_1))) {
         GLOBALS->in_button_press_wavewindow_c_1 = button;
 
@@ -1189,14 +1211,6 @@ void wavearea_drag_update_event(GtkGestureDrag *gesture,
     if (GLOBALS->wavearea_drag_start_x < 0.0)
         return;
 
-#ifdef GDK_WINDOWING_WAYLAND
-    if (GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default())) {
-        if (gesture_filter_set)
-            return; /* to prevent floods of drag update events in wayland */
-        gesture_filter_set = 1;
-    }
-#endif
-
     button = wavearea_gesture_button(GTK_GESTURE(gesture));
     state = wavearea_gesture_state(GTK_GESTURE(gesture));
 
@@ -1303,47 +1317,7 @@ static gboolean wave_vslider_gtc(GtkWidget *widget, GdkFrameClock *frame_clock, 
 
 #ifdef WAVE_ALLOW_GTK3_GESTURE_EVENT
 
-#ifdef WAVE_GTK3_GESTURE_ZOOM_IS_1D
-static int wavearea_zoom_get_gesture_xy_points(GtkGesture *gesture,
-                                               gdouble *x1p,
-                                               gdouble *y1p,
-                                               gdouble *x2p,
-                                               gdouble *y2p)
-{
-    GList *sequences;
-    int rc = 0;
-
-    if (gesture) {
-        sequences = gtk_gesture_get_sequences(gesture);
-        if (sequences) {
-            if (sequences->next) {
-                rc = 1;
-                gdouble x1, y1, x2, y2;
-
-                gtk_gesture_get_point(gesture, sequences->data, &x1, &y1);
-                gtk_gesture_get_point(gesture, sequences->next->data, &x2, &y2);
-
-                if (x1 < x2) /* order coordinates so x1 is leftmost point */
-                {
-                    *x1p = x1;
-                    *y1p = y1;
-                    *x2p = x2;
-                    *y2p = y2;
-                } else {
-                    *x1p = x2;
-                    *y1p = y2;
-                    *x2p = x1;
-                    *y2p = y1;
-                }
-            }
-
-            g_list_free(sequences);
-        }
-    }
-
-    return (rc);
-}
-#endif
+static gdouble wavearea_pinch_anchor_x = -1.0;
 
 static void wavearea_zoom_begin_event(GtkGesture *gesture,
                                       GdkEventSequence *sequence,
@@ -1351,36 +1325,23 @@ static void wavearea_zoom_begin_event(GtkGesture *gesture,
 {
     (void)sequence;
     (void)user_data;
-    gdouble x1, y1, x2, y2;
+    gdouble cx = 0.0, cy = 0.0;
 
     gesture_in_zoom = 1;
     GLOBALS->wavearea_gesture_initial_zoom = GLOBALS->tims.zoom;
 
-#ifdef WAVE_GTK3_GESTURE_ZOOM_IS_1D
-    if (wavearea_zoom_get_gesture_xy_points(gesture, &x1, &y1, &x2, &y2)) {
-        GLOBALS->wavearea_gesture_initial_x1tim = GLOBALS->tims.start + (x1 * GLOBALS->nspx);
-
-        GLOBALS->wavearea_gesture_initial_zoom_x_distance = x2 - x1;
-        if (GLOBALS->wavearea_gesture_initial_zoom_x_distance < 1.0)
-            GLOBALS->wavearea_gesture_initial_zoom_x_distance =
-                1.0; /* min resolution is one pixel */
+    if (gtk_gesture_get_bounding_box_center(gesture, &cx, &cy)) {
+        wavearea_pinch_anchor_x = CLAMP(cx, 0.0, (gdouble)MAX(0, GLOBALS->wavewidth - 1));
+    } else if (wavearea_pointer_x >= 0.0 && wavearea_pointer_x < (gdouble)GLOBALS->wavewidth) {
+        wavearea_pinch_anchor_x = wavearea_pointer_x;
     } else {
-        GwTime middle = (GLOBALS->tims.start / 2) + (GLOBALS->tims.end / 2);
-        GLOBALS->wavearea_gesture_initial_x1tim = middle;
-
-        GLOBALS->wavearea_gesture_initial_zoom_x_distance = 1.0; /* min resolution is one pixel */
+        wavearea_pinch_anchor_x = (gdouble)GLOBALS->wavewidth * 0.5;
     }
 
-    if (GLOBALS->wavearea_gesture_initial_x1tim < GLOBALS->tims.first)
-        GLOBALS->wavearea_gesture_initial_x1tim = GLOBALS->tims.first;
-    if (GLOBALS->wavearea_gesture_initial_x1tim > GLOBALS->tims.last)
-        GLOBALS->wavearea_gesture_initial_x1tim = GLOBALS->tims.last;
-
-#endif
-
-#ifdef WAVE_GTK3_GESTURE_ZOOM_USES_GTK_PHASE_CAPTURE
-    gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
-#endif
+    GLOBALS->wavearea_gesture_initial_x1tim =
+        GLOBALS->tims.start + (GwTime)floor(wavearea_pinch_anchor_x * GLOBALS->nspx + 0.5);
+    GLOBALS->wavearea_gesture_initial_x1tim =
+        CLAMP(GLOBALS->wavearea_gesture_initial_x1tim, GLOBALS->tims.first, GLOBALS->tims.last);
 }
 
 static void wavearea_zoom_scale_changed_event(GtkGestureZoom *controller,
@@ -1388,117 +1349,46 @@ static void wavearea_zoom_scale_changed_event(GtkGestureZoom *controller,
                                               gpointer user_data)
 {
     (void)controller;
-    gdouble zb, ls, lzb, r, z0;
-#ifdef WAVE_GTK3_GESTURE_ZOOM_IS_1D
-    gdouble x1 = 0.0, y1 = 0.0, x2 = 0.0, y2 = 0.0;
+    (void)user_data;
 
-    if (gesture_filter_set)
-        return; /* to prevent floods of zoom events */
-    gesture_filter_set = 1;
-#endif
+    if (scale <= 0.0001 || GLOBALS->wavewidth < 1) {
+        return;
+    }
+
+    gdouble lzb = log(GLOBALS->zoombase);
+    if (lzb == 0.0) {
+        return;
+    }
+
+    gdouble z0 = GLOBALS->wavearea_gesture_initial_zoom + (log(scale) / lzb);
+    if (z0 > 0.0) {
+        z0 = 0.0;
+    }
+    if (!isfinite(z0)) {
+        return;
+    }
 
     gesture_in_zoom = 1;
+    GLOBALS->tims.prevzoom = GLOBALS->wavearea_gesture_initial_zoom;
+    GLOBALS->tims.zoom = z0;
+    calczoom(z0);
 
-    zb = GLOBALS->zoombase;
-    lzb = log(zb);
-
-#ifdef WAVE_GTK3_GESTURE_ZOOM_IS_1D
-    {
-        GtkGesture *gesture = (GtkGesture *)user_data;
-        gdouble dist;
-        if (wavearea_zoom_get_gesture_xy_points(gesture, &x1, &y1, &x2, &y2)) {
-            dist = x2 - x1;
-            if (dist < 1.0)
-                dist = 1.0; /* min resolution is one pixel */
-        } else {
-            dist = 1.0; /* min resolution is one pixel */
-        }
-
-        if (GLOBALS->wavearea_gesture_initial_zoom_x_distance < 1.0)
-            GLOBALS->wavearea_gesture_initial_zoom_x_distance =
-                1.0; /* min resolution is one pixel */
-        scale = GLOBALS->wavearea_gesture_initial_zoom_x_distance / dist;
+    GwTime width = (GwTime)(((gdouble)GLOBALS->wavewidth) * GLOBALS->nspx);
+    gdouble anchor_x = (wavearea_pinch_anchor_x >= 0.0) ? wavearea_pinch_anchor_x
+                                                        : ((gdouble)GLOBALS->wavewidth * 0.5);
+    GLOBALS->tims.start =
+        time_trunc(GLOBALS->wavearea_gesture_initial_x1tim - (GwTime)floor(anchor_x * GLOBALS->nspx + 0.5));
+    if (GLOBALS->tims.start + width > GLOBALS->tims.last) {
+        GLOBALS->tims.start = time_trunc(GLOBALS->tims.last - width);
     }
-#else
-    {
-        if (scale < 0.00001)
-            scale = 0.00001;
-        scale = (1.0 / scale); /* matches version for WAVE_GTK3_GESTURE_ZOOM_IS_1D which is
-                                  initial_distance/distance instead of
-                                  distance/priv->initial_distance from gtk */
+    if (GLOBALS->tims.start < GLOBALS->tims.first) {
+        GLOBALS->tims.start = GLOBALS->tims.first;
     }
-#endif
+    GLOBALS->tims.timecache = GLOBALS->tims.start;
 
-    ls = log(scale);
-
-    if ((lzb != 0.0) && (scale > 0.0)) {
-        r = ls / lzb;
-        z0 = GLOBALS->wavearea_gesture_initial_zoom - r;
-        if ((z0 <= 0.0) && (isnormal(z0))) {
-            /* printf("XXX %e %e\n", scale, z0); */
-
-#ifdef WAVE_GTK3_GESTURE_ZOOM_IS_1D
-            {
-                GwTime width, new_x1tim;
-
-                calczoom(GLOBALS->tims.zoom = z0);
-                width = (GwTime)(((gdouble)GLOBALS->wavewidth) * GLOBALS->nspx);
-                GLOBALS->tims.start =
-                    GLOBALS->wavearea_gesture_initial_x1tim - (x1 * GLOBALS->nspx);
-
-                new_x1tim = GLOBALS->tims.start + (x1 * GLOBALS->nspx);
-                GLOBALS->tims.start += (GLOBALS->wavearea_gesture_initial_x1tim - new_x1tim);
-
-                GwMarker *primary_marker = gw_project_get_primary_marker(GLOBALS->project);
-                GwMarker *baseline_marker = gw_project_get_baseline_marker(GLOBALS->project);
-                GwMarker *ghost_marker = gw_project_get_ghost_marker(GLOBALS->project);
-
-                gw_marker_set_position(primary_marker, new_x1tim);
-                gw_marker_set_enabled(primary_marker, TRUE);
-                gw_marker_set_position(baseline_marker, GLOBALS->tims.start + (x2 * GLOBALS->nspx));
-                gw_marker_set_enabled(baseline_marker, TRUE);
-                gw_marker_set_enabled(ghost_marker, FALSE);
-
-                GLOBALS->in_button_press_wavewindow_c_1 = 0;
-
-                if (GLOBALS->tims.start + width > GLOBALS->tims.last)
-                    GLOBALS->tims.start = time_trunc(GLOBALS->tims.last - width);
-                if (GLOBALS->tims.start < GLOBALS->tims.first)
-                    GLOBALS->tims.start = GLOBALS->tims.first;
-                gtk_adjustment_set_value(GTK_ADJUSTMENT(GLOBALS->wave_hslider),
-                                         GLOBALS->tims.timecache = GLOBALS->tims.start);
-
-                fix_wavehadj();
-
-                g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider),
-                                      "changed"); /* force zoom update */
-                g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider),
-                                      "value_changed"); /* force zoom update */
-            }
-#else
-            {
-                GLOBALS->tims.zoom = z0 + 1.0; /* 1.0 compensates for what service_zoom_out does */
-                service_zoom_out(NULL, NULL);
-            }
-#endif
-
-            GLOBALS->tims.prevzoom = GLOBALS->wavearea_gesture_initial_zoom;
-        }
-    }
+    fix_wavehadj();
+    service_hslider(NULL, NULL);
 }
-
-#ifdef WAVE_GTK3_GESTURE_ZOOM_USES_GTK_PHASE_CAPTURE
-static void wavearea_zoom_update_event(GtkGestureZoom *gesture,
-                                       GdkEventSequence *sequence,
-                                       gpointer user_data)
-{
-    (void)sequence;
-
-    wavearea_zoom_scale_changed_event(gesture,
-                                      gtk_gesture_zoom_get_scale_delta(gesture),
-                                      user_data);
-}
-#endif
 
 static void wavearea_zoom_end_event(GtkGestureZoom *gesture,
                                     GdkEventSequence *sequence,
@@ -1508,30 +1398,9 @@ static void wavearea_zoom_end_event(GtkGestureZoom *gesture,
     (void)sequence;
     (void)user_data;
 
-    GwMarker *primary_marker = gw_project_get_primary_marker(GLOBALS->project);
-    GwMarker *baseline_marker = gw_project_get_baseline_marker(GLOBALS->project);
-    GwMarker *ghost_marker = gw_project_get_ghost_marker(GLOBALS->project);
-
-    gw_marker_set_enabled(primary_marker, FALSE);
-    gw_marker_set_enabled(baseline_marker, FALSE);
-    gw_marker_set_enabled(ghost_marker, FALSE);
-
     GLOBALS->in_button_press_wavewindow_c_1 = 0;
-
-    g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider), "changed"); /* force zoom update */
-    g_signal_emit_by_name(GTK_ADJUSTMENT(GLOBALS->wave_hslider),
-                          "value_changed"); /* force zoom update */
-
-    gesture_in_zoom = 1;
-
-#ifdef GDK_WINDOWING_WAYLAND
-    if (GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default())) {
-        /* nothing for wayland */
-    } else
-#endif
-    {
-        gesture_filter_cnt = 10; /* to prevent mouse pointer from flying all over at zoom release */
-    }
+    wavearea_pinch_anchor_x = -1.0;
+    gesture_in_zoom = 0;
 }
 
 void wavearea_swipe_event(GtkGestureSwipe *gesture,
@@ -1687,11 +1556,8 @@ static gboolean wavearea_swipe_tick(GtkWidget *widget,
 
         if ((x >= 0) && (x < GLOBALS->wavewidth)) {
             pixstep = ((gdouble)GLOBALS->nsperframe) / ((gdouble)GLOBALS->pixelsperframe);
-            newcurr = GLOBALS->tims.start + (offset = x * pixstep);
-            if ((offset - ((int)offset)) > 0.5) /* round to nearest integer ns */
-            {
-                newcurr++;
-            }
+            offset = x * pixstep;
+            newcurr = GLOBALS->tims.start + (GwTime)floor(offset + 0.5);
 
             if (newcurr > GLOBALS->tims.last)
                 newcurr = GLOBALS->tims.last;
@@ -1707,6 +1573,80 @@ static gboolean wavearea_swipe_tick(GtkWidget *widget,
 }
 
 #endif
+
+static gboolean wavearea_key_pressed(GtkEventControllerKey *controller,
+                                     guint keyval,
+                                     guint keycode,
+                                     GdkModifierType modifier,
+                                     gpointer user_data)
+{
+    (void)controller;
+    (void)keycode;
+    (void)user_data;
+
+    GdkModifierType state = modifier & (GDK_SHIFT_MASK | GDK_CONTROL_MASK | GDK_ALT_MASK);
+
+    if (state == 0) {
+        switch (keyval) {
+            case GDK_KEY_Left:
+            case GDK_KEY_KP_Left:
+                service_left_edge(NULL, NULL);
+                return GDK_EVENT_STOP;
+            case GDK_KEY_Right:
+            case GDK_KEY_KP_Right:
+                service_right_edge(NULL, NULL);
+                return GDK_EVENT_STOP;
+            case GDK_KEY_Up:
+            case GDK_KEY_KP_Up:
+                wavearea_scroll_vertical_rows(-1.0);
+                return GDK_EVENT_STOP;
+            case GDK_KEY_Down:
+            case GDK_KEY_KP_Down:
+                wavearea_scroll_vertical_rows(1.0);
+                return GDK_EVENT_STOP;
+            case GDK_KEY_Page_Up:
+            case GDK_KEY_KP_Page_Up: {
+                GtkAdjustment *vadj =
+                    GLOBALS->signalarea
+                        ? gw_signal_list_get_vadjustment(GW_SIGNAL_LIST(GLOBALS->signalarea))
+                        : NULL;
+                gdouble pg = vadj ? gtk_adjustment_get_page_increment(vadj) : 10.0;
+                wavearea_scroll_vertical_rows(-pg);
+                return GDK_EVENT_STOP;
+            }
+            case GDK_KEY_Page_Down:
+            case GDK_KEY_KP_Page_Down: {
+                GtkAdjustment *vadj =
+                    GLOBALS->signalarea
+                        ? gw_signal_list_get_vadjustment(GW_SIGNAL_LIST(GLOBALS->signalarea))
+                        : NULL;
+                gdouble pg = vadj ? gtk_adjustment_get_page_increment(vadj) : 10.0;
+                wavearea_scroll_vertical_rows(pg);
+                return GDK_EVENT_STOP;
+            }
+            case GDK_KEY_Home:
+            case GDK_KEY_KP_Home:
+                service_zoom_left(NULL, NULL);
+                return GDK_EVENT_STOP;
+            case GDK_KEY_End:
+            case GDK_KEY_KP_End:
+                service_zoom_right(NULL, NULL);
+                return GDK_EVENT_STOP;
+            default:
+                break;
+        }
+    } else if (state == GDK_SHIFT_MASK) {
+        if (keyval == GDK_KEY_Left || keyval == GDK_KEY_KP_Left) {
+            alt_move_left(FALSE);
+            return GDK_EVENT_STOP;
+        } else if (keyval == GDK_KEY_Right || keyval == GDK_KEY_KP_Right) {
+            alt_move_right(FALSE);
+            return GDK_EVENT_STOP;
+        }
+    }
+
+    return GDK_EVENT_PROPAGATE;
+}
 
 static void wavearea_destroyed(GtkWidget *widget, gpointer user_data)
 {
@@ -1783,41 +1723,43 @@ GtkWidget *create_wavewindow(void)
                            NULL);
     gtk_widget_add_controller(wavearea, GTK_EVENT_CONTROLLER(drag_gesture));
 
-    if (!GLOBALS->use_gestures) {
-        /* Hover motion (current time display, mouseover).  Capture phase keeps
-         * this controller receiving events even when another gesture has
-         * claimed the sequence during a drag. */
-        GtkEventController *motion_controller = gtk_event_controller_motion_new();
-        gtk_event_controller_set_propagation_phase(motion_controller, GTK_PHASE_CAPTURE);
-        gtkwave_signal_connect(motion_controller,
-                               "motion",
-                               G_CALLBACK(wavearea_motion_event),
-                               NULL);
-        gtk_widget_add_controller(wavearea, motion_controller);
-    }
+    /* Hover motion (current time display, mouseover). Always attach regardless
+     * of touch capability so touchscreen laptops still track mouse hover.
+     * Capture phase keeps this controller receiving events even when another
+     * gesture has claimed the sequence during a drag. */
+    GtkEventController *motion_controller = gtk_event_controller_motion_new();
+    gtk_event_controller_set_propagation_phase(motion_controller, GTK_PHASE_CAPTURE);
+    gtkwave_signal_connect(motion_controller,
+                           "motion",
+                           G_CALLBACK(wavearea_motion_event),
+                           NULL);
+    gtk_widget_add_controller(wavearea, motion_controller);
 
     GtkEventController *scroll_controller =
-        gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
+        gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
     gtkwave_signal_connect(scroll_controller, "scroll", G_CALLBACK(scroll_event), NULL);
     gtk_widget_add_controller(wavearea, scroll_controller);
 
-    if (GLOBALS->use_gestures) {
-        GtkGesture *gs;
+    GtkEventController *key_controller = gtk_event_controller_key_new();
+    gtkwave_signal_connect(key_controller, "key-pressed", G_CALLBACK(wavearea_key_pressed), NULL);
+    gtk_widget_add_controller(wavearea, key_controller);
 
+    /* Always attach GtkGestureZoom so precision touchpads (Wayland/macOS) and
+     * touchscreens both get smooth focal-point pinch-to-zoom. */
+    {
+        GtkGesture *zoom_gs = gtk_gesture_zoom_new();
         GLOBALS->wavearea_gesture_initial_zoom = GLOBALS->tims.zoom;
-        gs = gtk_gesture_zoom_new();
-        gtkwave_signal_connect(gs, "begin", G_CALLBACK(wavearea_zoom_begin_event), gs);
-        gtkwave_signal_connect(gs, "end", G_CALLBACK(wavearea_zoom_end_event), gs);
-#ifdef WAVE_GTK3_GESTURE_ZOOM_USES_GTK_PHASE_CAPTURE
-        gtkwave_signal_connect(gs, "update", G_CALLBACK(wavearea_zoom_update_event), gs);
-        gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(gs), GTK_PHASE_CAPTURE);
-#else
-        gtkwave_signal_connect(gs,
+        gtkwave_signal_connect(zoom_gs, "begin", G_CALLBACK(wavearea_zoom_begin_event), zoom_gs);
+        gtkwave_signal_connect(zoom_gs, "end", G_CALLBACK(wavearea_zoom_end_event), zoom_gs);
+        gtkwave_signal_connect(zoom_gs,
                                "scale-changed",
                                G_CALLBACK(wavearea_zoom_scale_changed_event),
-                               gs);
-#endif
-        gtk_widget_add_controller(wavearea, GTK_EVENT_CONTROLLER(gs));
+                               zoom_gs);
+        gtk_widget_add_controller(wavearea, GTK_EVENT_CONTROLLER(zoom_gs));
+    }
+
+    if (GLOBALS->use_gestures) {
+        GtkGesture *gs;
 
         gs = gtk_gesture_long_press_new();
         gtkwave_signal_connect(gs, "pressed", G_CALLBACK(wavearea_long_pressed_event), NULL);
@@ -1941,11 +1883,6 @@ void populateBuffer(GwTrace *t, char *altname, char *buf)
             }
         }
     }
-
-#ifdef GDK_WINDOWING_WAYLAND
-    if (GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default()))
-        gtk_widget_queue_draw(GLOBALS->signalarea);
-#endif
 }
 
 /***************************************************************************/
@@ -2193,18 +2130,22 @@ void MaxSignalLength_2(char dirty_kick)
 
                 if ((3 * rs) < (2 * wx)) /* 2/3 width max */
                 {
-                    int os;
-                    os = rs;
-                    os = (os < 48) ? 48 : os;
-                    gtk_widget_set_size_request(GTK_WIDGET(GLOBALS->signalwindow), os + 30, -1);
+                    int os = (rs < 48) ? 48 : rs;
+                    int desired = os + 30;
+                    gtk_widget_set_size_request(GTK_WIDGET(GLOBALS->signalwindow), 80, -1);
+                    if (GLOBALS->panedwindow && (dirty_kick || desired > oldusize)) {
+                        gtk_paned_set_position(GTK_PANED(GLOBALS->panedwindow), desired);
+                    }
                 } else {
-                    int os;
-                    os = 48;
+                    int os = 48;
                     if (GLOBALS->initial_signal_window_width > os) {
                         os = GLOBALS->initial_signal_window_width;
                     }
 
-                    gtk_widget_set_size_request(GTK_WIDGET(GLOBALS->signalwindow), os + 30, -1);
+                    gtk_widget_set_size_request(GTK_WIDGET(GLOBALS->signalwindow), 80, -1);
+                    if (GLOBALS->panedwindow && dirty_kick) {
+                        gtk_paned_set_position(GTK_PANED(GLOBALS->panedwindow), os + 30);
+                    }
                 }
             }
         }

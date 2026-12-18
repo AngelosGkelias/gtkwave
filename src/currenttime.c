@@ -274,7 +274,9 @@ void update_time_box(void)
                    gw_marker_get_position(primary_marker)) {
             gw_marker_set_position(locked_marker, gw_marker_get_position(primary_marker));
             if (GLOBALS->wavearea != NULL) {
-                gw_wave_view_force_redraw(GW_WAVE_VIEW(GLOBALS->wavearea));
+                /* Named markers are composited over traces_surface, so only a
+                 * repaint is needed—no need to re-rasterize all traces. */
+                gtk_widget_queue_draw(GLOBALS->wavearea);
             }
         }
     }

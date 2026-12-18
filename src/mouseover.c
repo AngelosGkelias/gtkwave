@@ -30,7 +30,24 @@ static GtkWidget *mouseover_placed_anchor = NULL;
 static gint mouseover_placed_x = G_MININT;
 static gint mouseover_placed_y = G_MININT;
 
-static void mouseover_destroy(void)
+static void mouseover_hide(void)
+{
+    GtkWidget *widget = GLOBALS->mouseover_mouseover_c_1;
+
+    mouseover_placed_anchor = NULL;
+    mouseover_placed_x = G_MININT;
+    mouseover_placed_y = G_MININT;
+
+    if (widget == NULL) {
+        return;
+    }
+
+    if (GW_IS_MOUSEOVER(widget) && gtk_widget_get_visible(widget)) {
+        gtk_popover_popdown(GTK_POPOVER(widget));
+    }
+}
+
+void mouseover_destroy(void)
 {
     GtkWidget *widget = GLOBALS->mouseover_mouseover_c_1;
 
@@ -49,9 +66,6 @@ static void mouseover_destroy(void)
     }
 
     if (gtk_widget_get_parent(widget) != NULL) {
-        /* Unparenting drops the reference held by the anchor.  A popover that
-         * was never parented is still floating, so drop its initial reference
-         * explicitly. */
         gtk_widget_unparent(widget);
     } else {
         g_object_unref(widget);
@@ -115,17 +129,16 @@ static void mouseover_place(GtkWidget *widget, GtkWidget *anchor, gint xin, gint
         return;
     }
 
-    pointing_to.x = xin;
-    pointing_to.y = yin;
-    pointing_to.width = 1;
-    pointing_to.height = 1;
+    /* Offset the pointing rect slightly around the cursor so flipping at a
+     * monitor edge keeps the popover from landing directly under the pointer
+     * and triggering leave/enter flicker loops. */
+    pointing_to.x = MAX(0, xin - 8);
+    pointing_to.y = MAX(0, yin - 8);
+    pointing_to.width = 16;
+    pointing_to.height = 16;
     gtk_popover_set_pointing_to(GTK_POPOVER(widget), &pointing_to);
 
     if (!gtk_widget_get_visible(widget)) {
-        /* Let GTK create and size the popover surface before it is mapped;
-         * popping an unsized popover up leaves the first frame unpainted on
-         * some X11 servers until the pointer happens to move. */
-        gtk_popover_present(GTK_POPOVER(widget));
         gtk_popover_popup(GTK_POPOVER(widget));
     }
 
@@ -140,12 +153,12 @@ void move_mouseover(GwTrace *t, gint xin, gint yin, GwTime tim)
 
     if (t == NULL || GLOBALS->disable_mouseover || xin <= 0 || yin <= 0 ||
         yin > GLOBALS->waveheight) {
-        mouseover_destroy();
+        mouseover_hide();
         return;
     }
 
     if (GLOBALS->wavearea == NULL) {
-        mouseover_destroy();
+        mouseover_hide();
         return;
     }
 
@@ -164,12 +177,12 @@ void move_mouseover_sigs(GwTrace *t, gint xin, gint yin, GwTime tim)
     GtkWidget *widget;
 
     if (t == NULL || GLOBALS->disable_mouseover) {
-        mouseover_destroy();
+        mouseover_hide();
         return;
     }
 
     if (anchor == NULL) {
-        mouseover_destroy();
+        mouseover_hide();
         return;
     }
 

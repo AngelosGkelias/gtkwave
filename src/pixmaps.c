@@ -31,6 +31,7 @@ static GdkPixbuf *load_icon(GtkIconTheme *theme, const char *name)
                 pixbuf = gdk_pixbuf_new_from_stream(G_INPUT_STREAM(stream), NULL, NULL);
                 g_object_unref(stream);
             }
+            g_object_unref(file);
         }
         g_object_unref(icon);
     }

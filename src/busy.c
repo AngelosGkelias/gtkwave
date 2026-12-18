@@ -82,15 +82,36 @@ void init_busy(void)
 
 static GtkWidget *busy_cursor_widget = NULL;
 
+static void busy_clear_tracked_widget(void)
+{
+    if (busy_cursor_widget != NULL) {
+        g_object_remove_weak_pointer(G_OBJECT(busy_cursor_widget),
+                                     (gpointer *)&busy_cursor_widget);
+        busy_cursor_widget = NULL;
+    }
+}
+
 static void busy_set_cursor(GtkWidget *w, GdkCursor *cursor)
 {
     if (w == NULL) {
         w = GLOBALS->mainwindow;
     }
 
+    if (busy_cursor_widget != NULL && busy_cursor_widget != w) {
+        gtk_widget_set_cursor(busy_cursor_widget, NULL);
+        busy_clear_tracked_widget();
+    }
+
     if (w != NULL) {
         gtk_widget_set_cursor(w, cursor);
-        busy_cursor_widget = w;
+        if (cursor != NULL) {
+            if (busy_cursor_widget != w) {
+                busy_cursor_widget = w;
+                g_object_add_weak_pointer(G_OBJECT(w), (gpointer *)&busy_cursor_widget);
+            }
+        } else {
+            busy_clear_tracked_widget();
+        }
     }
 }
 
@@ -136,11 +157,11 @@ void set_window_idle(GtkWidget *w)
              * old window stuck with a watch cursor forever.
              */
             if (busy_cursor_widget != NULL) {
-                gtk_widget_set_cursor(busy_cursor_widget, NULL);
-                busy_cursor_widget = NULL;
+                GtkWidget *tracked = busy_cursor_widget;
+                busy_clear_tracked_widget();
+                gtk_widget_set_cursor(tracked, NULL);
             } else {
                 busy_set_cursor(w, NULL);
-                busy_cursor_widget = NULL;
             }
         }
 

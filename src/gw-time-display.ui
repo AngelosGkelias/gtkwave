@@ -20,8 +20,8 @@
             <object class="GwTimeLabel" id="marker_value">
                 <property name="xalign">1.0</property>
                 <property name="valign">baseline-fill</property>
-                <property name="ellipsize">end</property>
-                <property name="width-chars">17</property>
+                <property name="ellipsize">none</property>
+                <property name="width-chars">12</property>
                 <style>
                     <class name="value" />
                 </style>
@@ -50,8 +50,8 @@
             <object class="GwTimeLabel" id="cursor_value">
                 <property name="xalign">1.0</property>
                 <property name="valign">baseline-fill</property>
-                <property name="ellipsize">end</property>
-                <property name="width-chars">17</property>
+                <property name="ellipsize">none</property>
+                <property name="width-chars">12</property>
                 <style>
                     <class name="value" />
                 </style>

@@ -299,7 +299,17 @@ void fileselbox(const char *title,
 
         filter = gtk_file_filter_new();
         gtk_file_filter_add_pattern(filter, pattn);
-        gtk_file_filter_set_name(filter, pattn);
+        if (is_gtkw) {
+            gtk_file_filter_set_name(filter, "GTKWave Save Files (*.gtkw)");
+        } else if (is_sav) {
+            gtk_file_filter_set_name(filter, "Legacy Save Files (*.sav)");
+        } else if (strcmp(pattn, "*") == 0) {
+            gtk_file_filter_set_name(filter, "All Files");
+        } else {
+            gchar *label = g_strdup_printf("Matching Files (%s)", pattn);
+            gtk_file_filter_set_name(filter, label);
+            g_free(label);
+        }
         g_list_store_append(filters, filter);
         default_filter = filter;
         g_object_unref(filter);
@@ -309,7 +319,9 @@ void fileselbox(const char *title,
 
             filter = gtk_file_filter_new();
             gtk_file_filter_add_pattern(filter, pattn2);
-            gtk_file_filter_set_name(filter, pattn2);
+            gtk_file_filter_set_name(filter,
+                                     is_sav ? "GTKWave Save Files (*.gtkw)"
+                                            : "Legacy Save Files (*.sav)");
             g_list_store_append(filters, filter);
             g_object_unref(filter);
         }
@@ -317,15 +329,36 @@ void fileselbox(const char *title,
         if (strcmp(pattn, "*")) {
             filter = gtk_file_filter_new();
             gtk_file_filter_add_pattern(filter, "*");
-            gtk_file_filter_set_name(filter, "*");
+            gtk_file_filter_set_name(filter, "All Files");
             g_list_store_append(filters, filter);
             g_object_unref(filter);
         }
+    } else if (!is_writemode) {
+        /* Default Open Waveform filters: common dump formats + All Files. */
+        filter = gtk_file_filter_new();
+        gtk_file_filter_set_name(filter, "Waveform Files (*.fst, *.vcd, *.ghw, *.gtkw)");
+        gtk_file_filter_add_pattern(filter, "*.fst");
+        gtk_file_filter_add_pattern(filter, "*.vcd");
+        gtk_file_filter_add_pattern(filter, "*.vcd.gz");
+        gtk_file_filter_add_pattern(filter, "*.evcd");
+        gtk_file_filter_add_pattern(filter, "*.ghw");
+        gtk_file_filter_add_pattern(filter, "*.gtkw");
+        g_list_store_append(filters, filter);
+        default_filter = filter;
+        g_object_unref(filter);
+
+        filter = gtk_file_filter_new();
+        gtk_file_filter_set_name(filter, "All Files");
+        gtk_file_filter_add_pattern(filter, "*");
+        g_list_store_append(filters, filter);
+        g_object_unref(filter);
     }
 
-    gtk_file_dialog_set_filters(pFileChoose, G_LIST_MODEL(filters));
-    if (default_filter)
-        gtk_file_dialog_set_default_filter(pFileChoose, default_filter);
+    if (g_list_model_get_n_items(G_LIST_MODEL(filters)) > 0) {
+        gtk_file_dialog_set_filters(pFileChoose, G_LIST_MODEL(filters));
+        if (default_filter)
+            gtk_file_dialog_set_default_filter(pFileChoose, default_filter);
+    }
     g_object_unref(filters);
 
 #ifdef MAC_INTEGRATION

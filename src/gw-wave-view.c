@@ -41,7 +41,7 @@ static void wave_view_configure(GwWaveView *self, gint width, gint height)
     DEBUG(printf("WaveWin Configure Event h: %d, w: %d\n", height, width));
 
     if (GLOBALS->timestart_from_savefile_valid) {
-        gfloat pageinc = (gfloat)(((gdouble)GLOBALS->wavewidth) * GLOBALS->nspx);
+        gdouble pageinc = ((gdouble)GLOBALS->wavewidth) * GLOBALS->nspx;
 
         if ((GLOBALS->timestart_from_savefile >= GLOBALS->tims.first) &&
             (GLOBALS->timestart_from_savefile <= (GLOBALS->tims.last - pageinc))) {
@@ -80,22 +80,98 @@ static void draw_marker(GwWaveView *self, cairo_t *cr, GwWaveformColors *colors)
 
     gdouble pixstep;
     gint xl;
+    gint primary_x = -1;
+    gint ghost_x = -1;
 
     cairo_set_line_width(cr, GLOBALS->cr_line_width);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_SQUARE);
-
-    int m1x_wavewindow_c_1 = -1;
-    int m2x_wavewindow_c_1 = -1;
 
     GwMarker *baseline_marker = gw_project_get_baseline_marker(GLOBALS->project);
     GwMarker *primary_marker = gw_project_get_primary_marker(GLOBALS->project);
     GwMarker *ghost_marker = gw_project_get_ghost_marker(GLOBALS->project);
 
+    pixstep = ((gdouble)GLOBALS->nsperframe) / ((gdouble)GLOBALS->pixelsperframe);
+
+    /* Shaded rubber-band selection box during right-drag zoom (or ghost drag). */
+    if (GLOBALS->in_button_press_wavewindow_c_1 == 3 && gw_marker_is_enabled(primary_marker) &&
+        gw_marker_is_enabled(ghost_marker)) {
+        GwTime p_pos = gw_marker_get_position(primary_marker);
+        GwTime g_pos = gw_marker_get_position(ghost_marker);
+        gdouble x1 = ((gdouble)(p_pos - GLOBALS->tims.start)) / pixstep;
+        gdouble x2 = ((gdouble)(g_pos - GLOBALS->tims.start)) / pixstep;
+        gdouble left = CLAMP(MIN(x1, x2), 0.0, (gdouble)GLOBALS->wavewidth);
+        gdouble right = CLAMP(MAX(x1, x2), 0.0, (gdouble)GLOBALS->wavewidth);
+
+        if (right - left >= 1.0) {
+            cairo_save(cr);
+            cairo_set_source_rgba(cr,
+                                  colors->marker_primary.r,
+                                  colors->marker_primary.g,
+                                  colors->marker_primary.b,
+                                  0.16);
+            cairo_rectangle(cr,
+                            left,
+                            GLOBALS->fontheight - 1,
+                            right - left,
+                            GLOBALS->waveheight - GLOBALS->fontheight + 1);
+            cairo_fill(cr);
+
+            /* Draw a compact delta-time pill inside the top of the selection. */
+            GwTime delta = ABS(g_pos - p_pos);
+            if (delta > 0 && GLOBALS->dump_file != NULL && (right - left) >= 36.0) {
+                char deltabuff[48];
+                char label[56];
+                GwTimeDimension dim = gw_dump_file_get_time_dimension(GLOBALS->dump_file);
+                reformat_time(deltabuff, delta, dim);
+                g_snprintf(label, sizeof(label), "\316\224 %s", deltabuff);
+
+                gint tw = font_engine_string_measure(GLOBALS->wavefont_smaller, label);
+                gint th = GLOBALS->wavefont_smaller->ascent + GLOBALS->wavefont_smaller->descent;
+                gint pad_x = 5;
+                gint pad_y = 2;
+                gint box_w = tw + pad_x * 2;
+                gint box_h = th + pad_y * 2;
+                gint box_x = (gint)((left + right - box_w) * 0.5);
+                gint box_y = GLOBALS->fontheight + 4;
+
+                box_x = CLAMP(box_x, 2, MAX(2, GLOBALS->wavewidth - box_w - 2));
+
+                cairo_set_source_rgba(cr,
+                                      colors->timebar_background.r,
+                                      colors->timebar_background.g,
+                                      colors->timebar_background.b,
+                                      0.92);
+                cairo_rectangle(cr, box_x, box_y, box_w, box_h);
+                cairo_fill(cr);
+
+                cairo_set_source_rgba(cr,
+                                      colors->marker_primary.r,
+                                      colors->marker_primary.g,
+                                      colors->marker_primary.b,
+                                      0.85);
+                cairo_set_line_width(cr, 1.0);
+                cairo_rectangle(cr,
+                                box_x + GLOBALS->cairo_050_offset,
+                                box_y + GLOBALS->cairo_050_offset,
+                                box_w - 1,
+                                box_h - 1);
+                cairo_stroke(cr);
+
+                XXX_font_engine_draw_string(cr,
+                                            GLOBALS->wavefont_smaller,
+                                            &colors->marker_primary,
+                                            box_x + pad_x,
+                                            box_y + pad_y + GLOBALS->wavefont_smaller->ascent,
+                                            label);
+            }
+            cairo_restore(cr);
+        }
+    }
+
     if (gw_marker_is_enabled(baseline_marker)) {
         GwTime baseline_pos = gw_marker_get_position(baseline_marker);
         if (baseline_pos >= GLOBALS->tims.start && baseline_pos <= GLOBALS->tims.last &&
             baseline_pos <= GLOBALS->tims.end) {
-            pixstep = ((gdouble)GLOBALS->nsperframe) / ((gdouble)GLOBALS->pixelsperframe);
             xl = ((gdouble)(baseline_pos - GLOBALS->tims.start)) / pixstep; /* snap to integer */
             if ((xl >= 0) && (xl < GLOBALS->wavewidth)) {
                 XXX_gdk_draw_line(cr,
@@ -112,7 +188,6 @@ static void draw_marker(GwWaveView *self, cairo_t *cr, GwWaveformColors *colors)
         GwTime primary_pos = gw_marker_get_position(primary_marker);
         if (primary_pos >= GLOBALS->tims.start && primary_pos <= GLOBALS->tims.last &&
             primary_pos <= GLOBALS->tims.end) {
-            pixstep = ((gdouble)GLOBALS->nsperframe) / ((gdouble)GLOBALS->pixelsperframe);
             xl = ((gdouble)(primary_pos - GLOBALS->tims.start)) / pixstep; /* snap to integer */
             if ((xl >= 0) && (xl < GLOBALS->wavewidth)) {
                 XXX_gdk_draw_line(cr,
@@ -121,46 +196,38 @@ static void draw_marker(GwWaveView *self, cairo_t *cr, GwWaveformColors *colors)
                                   GLOBALS->fontheight - 1,
                                   xl,
                                   GLOBALS->waveheight - 1);
-                m1x_wavewindow_c_1 = xl;
+                primary_x = xl;
             }
         }
     }
 
-    if (GLOBALS->enable_ghost_marker && GLOBALS->in_button_press_wavewindow_c_1 &&
-        gw_marker_is_enabled(ghost_marker)) {
+    if ((GLOBALS->enable_ghost_marker || GLOBALS->in_button_press_wavewindow_c_1 == 3) &&
+        GLOBALS->in_button_press_wavewindow_c_1 && gw_marker_is_enabled(ghost_marker)) {
         GwTime ghost_pos = gw_marker_get_position(ghost_marker);
         if ((ghost_pos >= GLOBALS->tims.start) && (ghost_pos <= GLOBALS->tims.last) &&
             (ghost_pos <= GLOBALS->tims.end)) {
-            pixstep = ((gdouble)GLOBALS->nsperframe) / ((gdouble)GLOBALS->pixelsperframe);
             xl = ((gdouble)(ghost_pos - GLOBALS->tims.start)) / pixstep; /* snap to integer */
-            if ((xl >= 0) && (xl < GLOBALS->wavewidth)) {
+            if ((xl >= 0) && (xl < GLOBALS->wavewidth) && (xl != primary_x)) {
                 XXX_gdk_draw_line(cr,
                                   colors->marker_primary,
                                   xl,
                                   GLOBALS->fontheight - 1,
                                   xl,
                                   GLOBALS->waveheight - 1);
-                m2x_wavewindow_c_1 = xl;
+                ghost_x = xl;
             }
         }
     }
 
-    if (m1x_wavewindow_c_1 > m2x_wavewindow_c_1) /* ensure m1x <= m2x for partitioned refresh */
-    {
-        gint t;
-
-        t = m1x_wavewindow_c_1;
-        m1x_wavewindow_c_1 = m2x_wavewindow_c_1;
-        m2x_wavewindow_c_1 = t;
-    }
-
-    if (m1x_wavewindow_c_1 == -1) {
-        m1x_wavewindow_c_1 =
-            m2x_wavewindow_c_1; /* make both markers same if no ghost marker or v.v. */
-    }
+    (void)ghost_x;
 }
 
-static void renderhash(GwWaveView *self, cairo_t *cr, GwWaveformColors *colors, int x, GwTime tim)
+static void renderhash(GwWaveView *self,
+                       cairo_t *cr,
+                       GwWaveformColors *colors,
+                       int x,
+                       GwTime tim,
+                       int timearray_encountered)
 {
     (void)self;
 
@@ -170,66 +237,48 @@ static void renderhash(GwWaveView *self, cairo_t *cr, GwWaveformColors *colors, 
     gdouble dx;
     gdouble hashoffset;
     int iter = 0;
-    int s_ctx_iter;
-    int timearray_encountered = (GLOBALS->ruler_step != 0);
+    gdouble off = GLOBALS->cairo_050_offset;
 
     fhminus2 = GLOBALS->fontheight - 2;
 
-    WAVE_STRACE_ITERATOR(s_ctx_iter)
-    {
-        GLOBALS->strace_ctx = &GLOBALS->strace_windows[GLOBALS->strace_current_window = s_ctx_iter];
-        if (GLOBALS->strace_ctx->timearray) {
-            timearray_encountered = 1;
-            break;
-        }
-    }
-
     cairo_set_line_width(cr, 1.0);
     cairo_set_source_rgba(cr, colors->grid.r, colors->grid.g, colors->grid.b, colors->grid.a);
-    cairo_move_to(cr, x + GLOBALS->cairo_050_offset, GLOBALS->cairo_050_offset);
+    cairo_move_to(cr, x + off, off);
     cairo_line_to(
         cr,
-        x + GLOBALS->cairo_050_offset,
+        x + off,
         (((!timearray_encountered) && (GLOBALS->display_grid) && (GLOBALS->enable_vert_grid))
              ? GLOBALS->waveheight
              : fhminus2) +
-            GLOBALS->cairo_050_offset);
-    cairo_stroke(cr);
+            off);
 
-    if (tim == GLOBALS->tims.last)
-        return;
+    if (tim != GLOBALS->tims.last) {
+        rborder = (GLOBALS->tims.last - GLOBALS->tims.start) * GLOBALS->pxns;
+        DEBUG(printf("Rborder: %lld, Wavewidth: %d\n", rborder, GLOBALS->wavewidth));
+        if (rborder > GLOBALS->wavewidth)
+            rborder = GLOBALS->wavewidth;
+        if ((rhs = x + GLOBALS->pixelsperframe) > rborder)
+            rhs = rborder;
 
-    rborder = (GLOBALS->tims.last - GLOBALS->tims.start) * GLOBALS->pxns;
-    DEBUG(printf("Rborder: %lld, Wavewidth: %d\n", rborder, GLOBALS->wavewidth));
-    if (rborder > GLOBALS->wavewidth)
-        rborder = GLOBALS->wavewidth;
-    if ((rhs = x + GLOBALS->pixelsperframe) > rborder)
-        rhs = rborder;
+        cairo_move_to(cr, x + off, GLOBALS->wavecrosspiece + off);
+        cairo_line_to(cr, rhs + off, GLOBALS->wavecrosspiece + off);
 
-    cairo_move_to(cr,
-                  x + GLOBALS->cairo_050_offset,
-                  GLOBALS->wavecrosspiece + GLOBALS->cairo_050_offset);
-    cairo_line_to(cr,
-                  rhs + GLOBALS->cairo_050_offset,
-                  GLOBALS->wavecrosspiece + GLOBALS->cairo_050_offset);
-    cairo_stroke(cr);
-
-    dx = x + (hashoffset = GLOBALS->hashstep);
-    x = dx;
-
-    while ((hashoffset < GLOBALS->pixelsperframe) && (x <= rhs) && (iter < 9)) {
-        cairo_move_to(cr,
-                      x + GLOBALS->cairo_050_offset,
-                      GLOBALS->wavecrosspiece + GLOBALS->cairo_050_offset);
-        cairo_line_to(cr, x + GLOBALS->cairo_050_offset, fhminus2 + GLOBALS->cairo_050_offset);
-        cairo_stroke(cr);
-
-        hashoffset += GLOBALS->hashstep;
-        dx = dx + GLOBALS->hashstep;
-        if ((GLOBALS->pixelsperframe != 200) || (GLOBALS->hashstep != 10.0))
-            iter++; /* fix any roundoff errors */
+        dx = x + (hashoffset = GLOBALS->hashstep);
         x = dx;
+
+        while ((hashoffset < GLOBALS->pixelsperframe) && (x <= rhs) && (iter < 9)) {
+            cairo_move_to(cr, x + off, GLOBALS->wavecrosspiece + off);
+            cairo_line_to(cr, x + off, fhminus2 + off);
+
+            hashoffset += GLOBALS->hashstep;
+            dx = dx + GLOBALS->hashstep;
+            if ((GLOBALS->pixelsperframe != 200) || (GLOBALS->hashstep != 10.0))
+                iter++; /* fix any roundoff errors */
+            x = dx;
+        }
     }
+
+    cairo_stroke(cr);
 }
 
 static void rendertimes(GwWaveView *self, cairo_t *cr, GwWaveformColors *colors)
@@ -301,12 +350,12 @@ static void rendertimes(GwWaveView *self, cairo_t *cr, GwWaveformColors *colors)
                             cairo_line_to(cr,
                                           x + GLOBALS->cairo_050_offset,
                                           GLOBALS->waveheight + GLOBALS->cairo_050_offset);
-                            cairo_stroke(cr);
                         } else {
                             break;
                         }
                     }
                 }
+                cairo_stroke(cr);
             }
         }
 
@@ -364,8 +413,8 @@ static void rendertimes(GwWaveView *self, cairo_t *cr, GwWaveformColors *colors)
             cairo_line_to(cr,
                           x + GLOBALS->cairo_050_offset,
                           GLOBALS->waveheight + GLOBALS->cairo_050_offset);
-            cairo_stroke(cr);
         }
+        cairo_stroke(cr);
     }
 
     /***********/
@@ -386,15 +435,17 @@ static void rendertimes(GwWaveView *self, cairo_t *cr, GwWaveformColors *colors)
         }
     }
 
-    for (;;) {
-        renderhash(self, cr, colors, realx, tim);
+    int hash_timearray_encountered = timearray_encountered || (GLOBALS->ruler_step != 0);
+    GwTime global_time_offset = gw_dump_file_get_global_time_offset(GLOBALS->dump_file);
+    GwTimeDimension time_dimension = gw_dump_file_get_time_dimension(GLOBALS->dump_file);
+    GwTimeRange *time_range = gw_dump_file_get_time_range(GLOBALS->dump_file);
+    GwTime time_range_start = gw_time_range_get_start(time_range);
 
-        GwTime global_time_offset = gw_dump_file_get_global_time_offset(GLOBALS->dump_file);
-        GwTimeDimension time_dimension = gw_dump_file_get_time_dimension(GLOBALS->dump_file);
-        GwTimeRange *time_range = gw_dump_file_get_time_range(GLOBALS->dump_file);
+    for (;;) {
+        renderhash(self, cr, colors, realx, tim, hash_timearray_encountered);
 
         if (tim + global_time_offset) {
-            if (tim != gw_time_range_get_start(time_range)) {
+            if (tim != time_range_start) {
                 reformat_time(timebuff, time_trunc(tim) + global_time_offset, time_dimension);
             } else {
                 timebuff[0] = 0;
@@ -405,12 +456,12 @@ static void rendertimes(GwWaveView *self, cairo_t *cr, GwWaveformColors *colors)
 
         lenhalf = font_engine_string_measure(GLOBALS->wavefont, timebuff) >> 1;
 
-        if ((x - lenhalf >= lastx) || (GLOBALS->pixelsperframe >= 200)) {
+        if (timebuff[0] != '\0' && (x - lenhalf >= lastx + 8)) {
             XXX_font_engine_draw_string(cr,
                                         GLOBALS->wavefont,
                                         &colors->timebar_text,
-                                        x - lenhalf + GLOBALS->cairo_050_offset,
-                                        GLOBALS->wavefont->ascent - 1 + GLOBALS->cairo_050_offset,
+                                        x - lenhalf,
+                                        GLOBALS->wavefont->ascent - 1,
                                         timebuff);
             lastx = x + lenhalf;
         }
@@ -486,6 +537,7 @@ typedef struct
     cairo_t *cr;
     GwColor color;
     GwColor locked_color;
+    GwColor timebar_bg;
     GwMarker *locked_marker;
     gboolean only_locked;
 } DrawNamedMarkerData;
@@ -493,7 +545,7 @@ typedef struct
 /* Small padlock badge drawn just below the ruler.  It deliberately lives in
  * the waveform overlay rather than behind the marker name so it cannot cover
  * labels belonging to neighbouring named markers. */
-static void draw_locked_marker_badge(cairo_t *cr, const GwColor *color, gint x)
+static void draw_locked_marker_badge(cairo_t *cr, const GwColor *color, gdouble x)
 {
     const gdouble top = GLOBALS->fontheight + 2.0;
     const gdouble width = 8.0;
@@ -558,15 +610,36 @@ static void draw_named_marker(gpointer data, gpointer user_data)
 
     const gchar *name = gw_marker_get_display_name(marker);
     gint text_width = font_engine_string_measure(GLOBALS->wavefont_smaller, name);
+    gint text_height = GLOBALS->wavefont_smaller->ascent + GLOBALS->wavefont_smaller->descent;
+    gint pad_x = 3;
+    gint text_x = x - text_width / 2;
+    gint text_y = GLOBALS->fontheight - 2;
+    gint box_x = text_x - pad_x;
+    gint box_y = text_y - GLOBALS->wavefont_smaller->ascent - 1;
+    gint box_w = text_width + pad_x * 2;
+    gint box_h = text_height + 2;
+
+    /* Draw an opaque pill background matching the timebar so marker names
+     * never collide illegibly with ruler timestamps underneath. */
+    cairo_save(cr);
+    cairo_set_source_rgba(cr,
+                          draw_data->timebar_bg.r,
+                          draw_data->timebar_bg.g,
+                          draw_data->timebar_bg.b,
+                          0.94);
+    cairo_rectangle(cr, box_x, box_y, box_w, box_h);
+    cairo_fill(cr);
+    cairo_restore(cr);
+
     XXX_font_engine_draw_string(cr,
                                 GLOBALS->wavefont_smaller,
                                 color,
-                                x - text_width / 2,
-                                GLOBALS->fontheight - 2,
+                                text_x,
+                                text_y,
                                 name);
 
     if (locked) {
-        draw_locked_marker_badge(cr, color, x);
+        draw_locked_marker_badge(cr, color, (gdouble)x + GLOBALS->cairo_050_offset);
     }
 
     // if ((!GLOBALS->marker_names[i]) || (!GLOBALS->marker_names[i][0])) {
@@ -619,6 +692,7 @@ static void draw_named_markers(GwWaveView *self, cairo_t *cr, GwWaveformColors *
         .cr = cr,
         .color = colors->marker_named,
         .locked_color = colors->marker_primary,
+        .timebar_bg = colors->timebar_background,
         .locked_marker = locked_marker,
         .only_locked = FALSE,
     };
@@ -637,9 +711,26 @@ static void draw_named_markers(GwWaveView *self, cairo_t *cr, GwWaveformColors *
  * current scale factor.  The surface is kept in device pixels and has its
  * device scale set, so drawing and compositing happen in logical widget
  * coordinates while traces stay crisp on HiDPI displays. */
+static gdouble wave_view_get_surface_scale(GwWaveView *self)
+{
+    GtkNative *native = gtk_widget_get_native(GTK_WIDGET(self));
+    if (native != NULL) {
+        GdkSurface *surface = gtk_native_get_surface(native);
+        if (surface != NULL) {
+            gdouble scale = gdk_surface_get_scale(surface);
+            if (scale >= 1.0) {
+                return scale;
+            }
+        }
+    }
+
+    gint int_scale = gtk_widget_get_scale_factor(GTK_WIDGET(self));
+    return (int_scale >= 1) ? (gdouble)int_scale : 1.0;
+}
+
 static gboolean ensure_traces_surface(GwWaveView *self, gint width, gint height)
 {
-    gint scale;
+    gdouble scale;
     gint device_width;
     gint device_height;
 
@@ -647,16 +738,13 @@ static gboolean ensure_traces_surface(GwWaveView *self, gint width, gint height)
         return FALSE;
     }
 
-    scale = gtk_widget_get_scale_factor(GTK_WIDGET(self));
-    if (scale < 1) {
-        scale = 1;
-    }
+    scale = wave_view_get_surface_scale(self);
 
-    device_width = width * scale;
-    device_height = height * scale;
+    device_width = (gint)ceil((gdouble)width * scale);
+    device_height = (gint)ceil((gdouble)height * scale);
 
     if ((self->traces_surface != NULL) && (self->surface_width == device_width) &&
-        (self->surface_height == device_height) && (self->surface_scale == scale)) {
+        (self->surface_height == device_height) && (fabs(self->surface_scale - scale) < 1e-4)) {
         return TRUE;
     }
 
@@ -669,7 +757,7 @@ static gboolean ensure_traces_surface(GwWaveView *self, gint width, gint height)
         g_clear_pointer(&self->traces_surface, cairo_surface_destroy);
         self->surface_width = 0;
         self->surface_height = 0;
-        self->surface_scale = 0;
+        self->surface_scale = 0.0;
         return FALSE;
     }
 
@@ -782,6 +870,10 @@ static void gw_wave_view_draw(GtkDrawingArea *area,
         self->dirty = FALSE;
     }
 
+    if (GLOBALS->disable_antialiasing) {
+        cairo_set_antialias(cr, CAIRO_ANTIALIAS_NONE);
+    }
+
     cairo_set_source_rgba(cr,
                           colors->background.r,
                           colors->background.g,
@@ -836,6 +928,13 @@ static void gw_wave_view_size_allocate(GtkWidget *widget, int width, int height,
         }
     }
 
+    if (GLOBALS->wavearea != widget) {
+        if (switched) {
+            set_GLOBALS(g_old);
+        }
+        return;
+    }
+
     gboolean size_changed =
         (GLOBALS->wavewidth != width) || (GLOBALS->waveheight != height);
 
@@ -863,10 +962,24 @@ static void gw_wave_view_size_allocate(GtkWidget *widget, int width, int height,
     }
 }
 
+static void gw_wave_view_dispose(GObject *object)
+{
+    GwWaveView *self = GW_WAVE_VIEW(object);
+
+    g_clear_pointer(&self->traces_surface, cairo_surface_destroy);
+    self->surface_width = 0;
+    self->surface_height = 0;
+    self->surface_scale = 0;
+
+    G_OBJECT_CLASS(gw_wave_view_parent_class)->dispose(object);
+}
+
 static void gw_wave_view_class_init(GwWaveViewClass *klass)
 {
+    GObjectClass *object_class = G_OBJECT_CLASS(klass);
     GtkWidgetClass *widget_class = GTK_WIDGET_CLASS(klass);
 
+    object_class->dispose = gw_wave_view_dispose;
     widget_class->size_allocate = gw_wave_view_size_allocate;
 }
 

@@ -94,6 +94,8 @@ static gchar *reformat_time_2(GwTime val, char dim, gboolean show_plus_sign)
         g_string_append(str, "sec");
     }
 
+    g_free(value_str);
+
     return g_string_free(str, FALSE);
 }
 
@@ -216,13 +218,13 @@ static void gw_time_display_update(GwTimeDisplay *self)
     } else {
         gtk_label_set_text(GTK_LABEL(self->cursor_label), "Cursor");
 
-        GwTime cursor_pos = cursor != NULL ? gw_marker_get_position(cursor) : 0;
-        cursor_pos += global_time_offset;
+        GwTime raw_cursor_pos = cursor != NULL ? gw_marker_get_position(cursor) : 0;
+        GwTime cursor_pos = raw_cursor_pos + global_time_offset;
 
         gchar *text = reformat_time_2(cursor_pos, time_dimension, FALSE);
 
         GwBlackoutRegions *blackout_regions = gw_dump_file_get_blackout_regions(GLOBALS->dump_file);
-        if (gw_blackout_regions_contains(blackout_regions, cursor_pos)) {
+        if (gw_blackout_regions_contains(blackout_regions, raw_cursor_pos)) {
             gchar *last_space = g_strrstr(text, " ");
             if (last_space != NULL) {
                 *last_space = '*';
@@ -240,7 +242,7 @@ static void gw_time_display_dispose(GObject *object)
 {
     GwTimeDisplay *self = GW_TIME_DISPLAY(object);
 
-    g_clear_object(&self->project);
+    gw_time_display_set_project(self, NULL);
 
     G_OBJECT_CLASS(gw_time_display_parent_class)->dispose(object);
 }
@@ -370,7 +372,7 @@ void gw_time_display_set_project(GwTimeDisplay *self, GwProject *project)
         g_signal_handlers_disconnect_by_data(self->project, self);
         g_signal_handlers_disconnect_by_data(gw_project_get_cursor(self->project), self);
 
-        g_object_unref(self->project);
+        g_clear_object(&self->project);
     }
 
     if (project != NULL) {
@@ -387,6 +389,7 @@ void gw_time_display_set_project(GwTimeDisplay *self, GwProject *project)
     }
 
     gw_time_display_update(self);
+    g_object_notify_by_pspec(G_OBJECT(self), properties[PROP_PROJECT]);
 }
 
 GwProject *gw_time_display_get_project(GwTimeDisplay *self)

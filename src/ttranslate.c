@@ -10,6 +10,7 @@
 #include "globals.h"
 #include <config.h>
 #include <gtk/gtk.h>
+#include <adwaita.h>
 #include "gtk23compat.h"
 #include "symbol.h"
 #include "ttranslate.h"
@@ -383,6 +384,23 @@ static void add_filter_callback(GtkWidget *widget, GtkWidget *nothing)
 /*
  * mainline..
  */
+static gboolean ttranslate_key_pressed(GtkEventControllerKey *controller,
+                                       guint keyval,
+                                       guint keycode,
+                                       GdkModifierType state,
+                                       gpointer data)
+{
+    (void)controller;
+    (void)keycode;
+    (void)state;
+
+    if (keyval == GDK_KEY_Escape) {
+        destroy_callback(NULL, GTK_WIDGET(data));
+        return GDK_EVENT_STOP;
+    }
+    return GDK_EVENT_PROPAGATE;
+}
+
 void ttrans_searchbox(const char *title)
 {
     int i;
@@ -398,10 +416,15 @@ void ttrans_searchbox(const char *title)
     GLOBALS->is_active_ttranslate_c_2 = 1;
     GLOBALS->current_filter_ttranslate_c_1 = 0;
 
-    /* create a new modeless window */
-    GLOBALS->window_ttranslate_c_5 = gtk_window_new();
+    /* create a new modeless AdwWindow */
+    GLOBALS->window_ttranslate_c_5 = adw_window_new();
     if (GLOBALS->disable_window_manager)
         gtk_window_set_decorated(GTK_WINDOW(GLOBALS->window_ttranslate_c_5), FALSE);
+    if (GLOBALS->mainwindow != NULL) {
+        gtk_window_set_transient_for(GTK_WINDOW(GLOBALS->window_ttranslate_c_5),
+                                     GTK_WINDOW(GLOBALS->mainwindow));
+    }
+    gtk_window_set_destroy_with_parent(GTK_WINDOW(GLOBALS->window_ttranslate_c_5), TRUE);
     install_focus_cb(GLOBALS->window_ttranslate_c_5,
                      ((char *)&GLOBALS->window_ttranslate_c_5) - ((char *)GLOBALS));
 
@@ -411,12 +434,24 @@ void ttrans_searchbox(const char *title)
                      G_CALLBACK(close_request_callback),
                      NULL);
 
+    GtkEventController *key = gtk_event_controller_key_new();
+    g_signal_connect(key,
+                     "key-pressed",
+                     G_CALLBACK(ttranslate_key_pressed),
+                     GLOBALS->window_ttranslate_c_5);
+    gtk_widget_add_controller(GLOBALS->window_ttranslate_c_5, key);
+
+    GtkWidget *toolbar_view = adw_toolbar_view_new();
+    GtkWidget *header = adw_header_bar_new();
+    adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar_view), header);
+
     GtkWidget *main_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_widget_set_margin_start(main_vbox, 12);
     gtk_widget_set_margin_end(main_vbox, 12);
     gtk_widget_set_margin_top(main_vbox, 12);
     gtk_widget_set_margin_bottom(main_vbox, 12);
-    gtk_window_set_child(GTK_WINDOW(GLOBALS->window_ttranslate_c_5), main_vbox);
+    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar_view), main_vbox);
+    adw_window_set_content(ADW_WINDOW(GLOBALS->window_ttranslate_c_5), toolbar_view);
 
     GLOBALS->sig_store_ttranslate = gtk_list_store_new(N_COLUMNS, G_TYPE_STRING);
     GtkWidget *sig_view =
@@ -505,19 +540,9 @@ void ttrans_searchbox(const char *title)
 
     /* bottom OK/Cancel part */
 
-    GtkWidget *button_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-    gtk_box_set_homogeneous(GTK_BOX(button_box), TRUE);
+    GtkWidget *button_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(button_box, GTK_ALIGN_END);
     gtk_box_append(GTK_BOX(main_vbox), button_box);
-
-    GtkWidget *ok_button = gtk_button_new_with_label("OK");
-    gtkwave_signal_connect(ok_button,
-                           "clicked",
-                           G_CALLBACK(ok_callback),
-                           GLOBALS->window_ttranslate_c_5);
-    gtk_tooltips_set_tip_2(ok_button,
-                           "Add selected signals to end of the display on the main window.");
-    gtk_widget_set_hexpand(ok_button, TRUE);
-    gtk_box_append(GTK_BOX(button_box), ok_button);
 
     GtkWidget *cancel_button = gtk_button_new_with_label("Cancel");
     gtkwave_signal_connect(cancel_button,
@@ -525,8 +550,17 @@ void ttrans_searchbox(const char *title)
                            G_CALLBACK(destroy_callback),
                            GLOBALS->window_ttranslate_c_5);
     gtk_tooltips_set_tip_2(cancel_button, "Do nothing and return to the main window.");
-    gtk_widget_set_hexpand(cancel_button, TRUE);
     gtk_box_append(GTK_BOX(button_box), cancel_button);
+
+    GtkWidget *ok_button = gtk_button_new_with_label("Apply");
+    gtk_widget_add_css_class(ok_button, "suggested-action");
+    gtkwave_signal_connect(ok_button,
+                           "clicked",
+                           G_CALLBACK(ok_callback),
+                           GLOBALS->window_ttranslate_c_5);
+    gtk_tooltips_set_tip_2(ok_button,
+                           "Apply the selected transaction filter to highlighted signals.");
+    gtk_box_append(GTK_BOX(button_box), ok_button);
 
     gtk_window_set_default_widget(GTK_WINDOW(GLOBALS->window_ttranslate_c_5), ok_button);
     gtk_window_set_default_size(GTK_WINDOW(GLOBALS->window_ttranslate_c_5), 400, 400);

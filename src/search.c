@@ -611,10 +611,15 @@ void search_enter_callback(GtkWidget *widget, GtkWidget *do_warning)
 
     GPtrArray *symbols = gw_dump_file_find_symbols(GLOBALS->dump_file, regex, NULL);
     if (symbols == NULL) {
-        // TODO: show in UI
-        g_warning("Invalid regex: %s", regex);
+        if (GLOBALS->entry_search_c_3) {
+            gtk_widget_add_css_class(GLOBALS->entry_search_c_3, "error");
+        }
+        status_text("Invalid search regular expression.\n");
         symbols = g_ptr_array_new();
+    } else if (GLOBALS->entry_search_c_3) {
+        gtk_widget_remove_css_class(GLOBALS->entry_search_c_3, "error");
     }
+    g_free(regex);
 
     // GLOBALS->pdata->oldvalue = -1.0;
     // interval = (gfloat)(numfacs / 100.0);
@@ -683,6 +688,7 @@ void search_enter_callback(GtkWidget *widget, GtkWidget *do_warning)
         }
     }
 
+    g_ptr_array_unref(symbols);
     g_string_free(duplicate_row_buffer, TRUE);
 
     gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(GLOBALS->pdata->pbar), 0.0);
@@ -799,6 +805,10 @@ void searchbox(const char *title, GCallback func)
 
     gtk_window_set_title(GTK_WINDOW(window), title);
     gtk_window_set_default_size(GTK_WINDOW(window), 560, 520);
+    gtk_window_set_destroy_with_parent(GTK_WINDOW(window), TRUE);
+    if (GLOBALS->mainwindow != NULL) {
+        gtk_window_set_transient_for(GTK_WINDOW(window), GTK_WINDOW(GLOBALS->mainwindow));
+    }
     gtkwave_signal_connect(window,
                            "close-request",
                            G_CALLBACK(search_close_request_cb),
@@ -837,7 +847,9 @@ void searchbox(const char *title, GCallback func)
     GtkWidget *label = gtk_label_new_with_mnemonic("_Signal Search Expression");
     gtk_label_set_xalign(GTK_LABEL(label), 0.0);
 
-    GLOBALS->entry_search_c_3 = X_gtk_entry_new_with_max_length(256);
+    GLOBALS->entry_search_c_3 = gtk_search_entry_new();
+    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(GLOBALS->entry_search_c_3),
+                                          "Search signals (regex)...");
     gtk_accessible_update_property(GTK_ACCESSIBLE(GLOBALS->entry_search_c_3),
                                    GTK_ACCESSIBLE_PROPERTY_LABEL,
                                    "Signal search expression",
@@ -847,18 +859,18 @@ void searchbox(const char *title, GCallback func)
                            "activate",
                            G_CALLBACK(search_enter_callback),
                            GLOBALS->entry_search_c_3);
+    gtkwave_signal_connect(GLOBALS->entry_search_c_3,
+                           "search-changed",
+                           G_CALLBACK(search_enter_callback),
+                           GLOBALS->entry_search_c_3);
     gtk_editable_set_text(GTK_EDITABLE(GLOBALS->entry_search_c_3),
                           GLOBALS->searchbox_text_search_c_1);
-    gtk_editable_select_region(GTK_EDITABLE(GLOBALS->entry_search_c_3),
-                               0,
-                               gtk_entry_get_text_length(GTK_ENTRY(GLOBALS->entry_search_c_3)));
+    gtk_editable_select_region(GTK_EDITABLE(GLOBALS->entry_search_c_3), 0, -1);
     gtk_widget_set_hexpand(GLOBALS->entry_search_c_3, TRUE);
     gtk_tooltips_set_tip_2(
         GLOBALS->entry_search_c_3,
-        "Enter search expression here.  POSIX Wildcards are allowed.  Note that you may also "
-        "modify the search criteria by selecting ``[W]Range'', ``[W]Strand'', or ``None'' for "
-        "suffix "
-        "matching.");
+        "Enter a regular expression to find signals. You can also choose \"[W]Range\", "
+        "\"[W]Strand\", or \"None\" for suffix matching.");
     gtk_box_append(GTK_BOX(main_vbox), label);
     gtk_box_append(GTK_BOX(main_vbox), GLOBALS->entry_search_c_3);
 
@@ -866,10 +878,11 @@ void searchbox(const char *title, GCallback func)
     GLOBALS->pdata = calloc_2(1, sizeof(SearchProgressData));
     GLOBALS->pdata->value = GLOBALS->pdata->oldvalue = 0.0;
 
-    /* Create the GtkProgressBar */
+    /* Create the GtkProgressBar (hidden while idle) */
     GLOBALS->pdata->pbar = gtk_progress_bar_new();
     gtk_progress_bar_set_text(GTK_PROGRESS_BAR(GLOBALS->pdata->pbar), " ");
     gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(GLOBALS->pdata->pbar), 0.0);
+    gtk_widget_set_visible(GLOBALS->pdata->pbar, FALSE);
     gtk_box_append(GTK_BOX(main_vbox), GLOBALS->pdata->pbar);
 
     GLOBALS->sig_store_search = gtk_list_store_new(N_COLUMNS, G_TYPE_STRING, G_TYPE_POINTER);
@@ -947,16 +960,10 @@ void searchbox(const char *title, GCallback func)
                                    -1);
     gtk_tooltips_set_tip_2(
         combo_box,
-        "You may "
-        "modify the search criteria by selecting ``Range'', ``Strand'', or ``None'' for suffix "
-        "matching.  This optionally matches the string you enter in the search string above with a "
-        "Verilog "
-        "format range (signal[7:0]), a strand (signal.1, signal.0), or with no suffix.  "
-        "The ``W'' modifier for ``Range'' and ``Strand'' explicitly matches on word boundaries.  "
-        "(addr matches unit.freezeaddr[63:0] for ``Range'' but only unit.addr[63:0] for ``WRange'' "
-        "since addr has to be on a word boundary.  "
-        "Note that when ``None'' "
-        "is selected, the search string may be located anywhere in the signal name.");
+        "Choose \"Range\", \"Strand\", or \"None\" for suffix matching. "
+        "Matches a Verilog range (signal[7:0]), a strand (signal.1, signal.0), or anywhere in the "
+        "signal name. The \"W\" prefix requires a word boundary (e.g. \"addr\" matches "
+        "unit.addr[63:0] but not unit.freezeaddr[63:0]).");
 
     g_signal_connect(combo_box, "notify::selected", G_CALLBACK(on_changed), NULL);
 
@@ -977,6 +984,7 @@ void searchbox(const char *title, GCallback func)
     gtk_box_append(GTK_BOX(main_vbox), button_box2);
 
     GtkWidget *append_button = gtk_button_new_with_label("Append");
+    gtk_widget_add_css_class(append_button, "suggested-action");
     gtkwave_signal_connect_object(append_button,
                                   "clicked",
                                   G_CALLBACK(ok_callback),
@@ -1008,9 +1016,9 @@ void searchbox(const char *title, GCallback func)
     gtk_widget_set_hexpand(replace_button, TRUE);
     gtk_box_append(GTK_BOX(button_box2), replace_button);
 
-    GtkWidget *exit_button = gtk_button_new_with_label("Exit");
+    GtkWidget *exit_button = gtk_button_new_with_label("Close");
     gtkwave_signal_connect(exit_button, "clicked", G_CALLBACK(search_exit_cb), NULL);
-    gtk_tooltips_set_tip_2(exit_button, "Do nothing and return to the main window.");
+    gtk_tooltips_set_tip_2(exit_button, "Close the search window.");
     gtk_widget_set_hexpand(exit_button, TRUE);
     gtk_box_append(GTK_BOX(button_box2), exit_button);
 

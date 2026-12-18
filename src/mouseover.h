@@ -12,5 +12,6 @@
 
 void move_mouseover(GwTrace *t, gint xin, gint yin, GwTime tim);
 void move_mouseover_sigs(GwTrace *t, gint xin, gint yin, GwTime tim);
+void mouseover_destroy(void);
 
 #endif

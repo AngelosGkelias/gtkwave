@@ -45,6 +45,7 @@ void from_entry_callback(GtkWidget *widget, GtkWidget *entry)
     newlo = MAX(newlo, gw_time_range_get_start(time_range));
 
     if (newlo < (GLOBALS->tims.last)) {
+        gtk_widget_remove_css_class(entry, "error");
         GLOBALS->tims.first = newlo;
         if (GLOBALS->tims.start < GLOBALS->tims.first)
             GLOBALS->tims.timecache = GLOBALS->tims.start = GLOBALS->tims.first;
@@ -53,8 +54,10 @@ void from_entry_callback(GtkWidget *widget, GtkWidget *entry)
         gtk_editable_set_text(GTK_EDITABLE(entry), fromstr);
         time_update();
     } else {
+        gtk_widget_add_css_class(entry, "error");
         reformat_time(fromstr, GLOBALS->tims.first + global_time_offset, time_dimension);
         gtk_editable_set_text(GTK_EDITABLE(entry), fromstr);
+        status_text("Start time must be earlier than end time.\n");
     }
 }
 
@@ -82,13 +85,16 @@ void to_entry_callback(GtkWidget *widget, GtkWidget *entry)
     }
 
     if (newhi > (GLOBALS->tims.first)) {
+        gtk_widget_remove_css_class(entry, "error");
         GLOBALS->tims.last = newhi;
         reformat_time(tostr, GLOBALS->tims.last + global_time_offset, time_dimension);
         gtk_editable_set_text(GTK_EDITABLE(entry), tostr);
         time_update();
     } else {
+        gtk_widget_add_css_class(entry, "error");
         reformat_time(tostr, GLOBALS->tims.last + global_time_offset, time_dimension);
         gtk_editable_set_text(GTK_EDITABLE(entry), tostr);
+        status_text("End time must be later than start time.\n");
     }
 }
 

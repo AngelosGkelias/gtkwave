@@ -119,6 +119,9 @@ static void *fix_escaped_names(char *s, int do_free)
 /* truncate VHDL types to string directly after final '.' */
 char *varxt_fix(char *s)
 {
+    if (!s) {
+        return NULL;
+    }
     char *pnt = strrchr(s, '.');
     return (pnt ? (pnt + 1) : s);
 }
@@ -129,10 +132,21 @@ void fill_sig_store(void)
     GwTreeNode *t;
     GwTreeNode *t_prev = NULL;
     GtkTreeIter iter;
+    GtkTreeView *sig_tv = NULL;
 
     if (GLOBALS->selected_sig_name) {
         free_2(GLOBALS->selected_sig_name);
         GLOBALS->selected_sig_name = NULL;
+    }
+
+    /* Detach model from GtkTreeView during bulk rebuild to avoid O(N) per-row
+     * layout/signal overhead when scopes contain tens of thousands of signals. */
+    if (GLOBALS->dnd_sigview && GTK_IS_TREE_VIEW(GLOBALS->dnd_sigview) &&
+        gtk_tree_view_get_model(GTK_TREE_VIEW(GLOBALS->dnd_sigview)) ==
+            GTK_TREE_MODEL(GLOBALS->sig_store_treesearch_gtk2_c_1)) {
+        sig_tv = GTK_TREE_VIEW(GLOBALS->dnd_sigview);
+        g_object_ref(GLOBALS->sig_store_treesearch_gtk2_c_1);
+        gtk_tree_view_set_model(sig_tv, NULL);
     }
 
     free_afl();
@@ -170,7 +184,7 @@ void fill_sig_store(void)
         GwSymbol *fac = gw_facs_get(facs, i);
 
         varxt = fac->n->varxt;
-        varxt_pnt = varxt
+        varxt_pnt = (varxt && GW_IS_FST_FILE(GLOBALS->dump_file))
                         ? varxt_fix(gw_fst_file_get_subvar(GW_FST_FILE(GLOBALS->dump_file), varxt))
                         : NULL;
 
@@ -274,6 +288,11 @@ void fill_sig_store(void)
             }
         }
     }
+
+    if (sig_tv != NULL) {
+        gtk_tree_view_set_model(sig_tv, GTK_TREE_MODEL(GLOBALS->sig_store_treesearch_gtk2_c_1));
+        g_object_unref(GLOBALS->sig_store_treesearch_gtk2_c_1);
+    }
 }
 
 /*
@@ -374,21 +393,26 @@ int force_open_tree_node(char *name, int keep_path_nodes_open, GwTreeNode **t_pn
 
                         for (i = 0; i < depth; i++) /* fully expand down */
                         {
-                            gtk_tree_view_expand_row(GTK_TREE_VIEW(GLOBALS->treeview_main),
-                                                     pathhist[i],
-                                                     0);
+                            if (pathhist[i] != NULL) {
+                                gtk_tree_view_expand_row(GTK_TREE_VIEW(GLOBALS->treeview_main),
+                                                         pathhist[i],
+                                                         0);
+                            }
                         }
 
                         gtk_tree_view_expand_row(GTK_TREE_VIEW(GLOBALS->treeview_main), path, 0);
 
                         for (i = depth - 1; i >= 0; i--) /* collapse back up */
                         {
-                            if (!keep_path_nodes_open && !exphist[i]) {
-                                gtk_tree_view_collapse_row(GTK_TREE_VIEW(GLOBALS->treeview_main),
-                                                           pathhist[i]);
-                            }
+                            if (pathhist[i] != NULL) {
+                                if (!keep_path_nodes_open && !exphist[i]) {
+                                    gtk_tree_view_collapse_row(
+                                        GTK_TREE_VIEW(GLOBALS->treeview_main),
+                                        pathhist[i]);
+                                }
 
-                            gtk_tree_path_free(pathhist[i]);
+                                gtk_tree_path_free(pathhist[i]);
+                            }
                         }
 
                         gtk_tree_view_scroll_to_cell(GTK_TREE_VIEW(GLOBALS->treeview_main),
@@ -652,11 +676,32 @@ static void filter_apply(GtkWidget *widget)
             }
         }
 
-        wave_regex_compile(GLOBALS->filter_str_treesearch_gtk2_c_1 +
-                               GLOBALS->filter_matlen_treesearch_gtk2_c_1,
-                           WAVE_REGEX_TREE);
+        int regex_ok = 1;
+        if (!GLOBALS->filter_noregex_treesearch_gtk2_c_1) {
+            regex_ok = wave_regex_compile(GLOBALS->filter_str_treesearch_gtk2_c_1 +
+                                              GLOBALS->filter_matlen_treesearch_gtk2_c_1,
+                                          WAVE_REGEX_TREE);
+        }
+        if (regex_ok) {
+            gtk_widget_remove_css_class(widget, "error");
+        } else {
+            gtk_widget_add_css_class(widget, "error");
+        }
+    }
+    if (GLOBALS->filter_str_treesearch_gtk2_c_1 == NULL) {
+        gtk_widget_remove_css_class(widget, "error");
     }
     fill_sig_store();
+}
+
+static void filter_stop_search_cb(GtkSearchEntry *entry, gpointer data)
+{
+    (void)data;
+
+    if (*gtk_editable_get_text(GTK_EDITABLE(entry)) != '\0') {
+        gtk_editable_set_text(GTK_EDITABLE(entry), "");
+        filter_apply(GTK_WIDGET(entry));
+    }
 }
 
 /* Signal callback for the filter widget: Return applies the filter.  */
@@ -1110,17 +1155,165 @@ static gboolean view_selection_func(GtkTreeSelection *selection,
 
 /* Double click (or Enter) on a signal in the SST signal list performs the
  * configured default action.  GTK4 delivers this through row-activated.  */
+static void sig_context_append(GSimpleAction *action, GVariant *param, gpointer data)
+{
+    (void)action;
+    (void)param;
+    (void)data;
+    action_callback(SST_ACTION_APPEND);
+}
+
+static void sig_context_insert(GSimpleAction *action, GVariant *param, gpointer data)
+{
+    (void)action;
+    (void)param;
+    (void)data;
+    action_callback(SST_ACTION_INSERT);
+}
+
+static void sig_context_replace(GSimpleAction *action, GVariant *param, gpointer data)
+{
+    (void)action;
+    (void)param;
+    (void)data;
+    action_callback(SST_ACTION_REPLACE);
+}
+
+static void sig_context_copy_name(GSimpleAction *action, GVariant *param, gpointer data)
+{
+    GtkTreeView *tree_view = GTK_TREE_VIEW(data);
+    GtkTreeSelection *selection;
+    GtkTreeModel *model = NULL;
+    GList *rows;
+
+    (void)action;
+    (void)param;
+
+    if (!tree_view) {
+        return;
+    }
+
+    selection = gtk_tree_view_get_selection(tree_view);
+    rows = gtk_tree_selection_get_selected_rows(selection, &model);
+    if (!rows || !model) {
+        return;
+    }
+
+    GString *names = g_string_new(NULL);
+    for (GList *l = rows; l != NULL; l = l->next) {
+        GtkTreeIter iter;
+        if (gtk_tree_model_get_iter(model, &iter, (GtkTreePath *)l->data)) {
+            gchar *sig_name = NULL;
+            gtk_tree_model_get(model, &iter, NAME_COLUMN, &sig_name, -1);
+            if (sig_name) {
+                if (names->len > 0) {
+                    g_string_append_c(names, '\n');
+                }
+                if (GLOBALS->selected_hierarchy_name && *GLOBALS->selected_hierarchy_name) {
+                    g_string_append(names, GLOBALS->selected_hierarchy_name);
+                    g_string_append_c(names, GLOBALS->hier_delimeter);
+                }
+                g_string_append(names, sig_name);
+                g_free(sig_name);
+            }
+        }
+    }
+    g_list_free_full(rows, (GDestroyNotify)gtk_tree_path_free);
+
+    if (names->len > 0) {
+        GdkDisplay *display = gtk_widget_get_display(GTK_WIDGET(tree_view));
+        if (display) {
+            gdk_clipboard_set_text(gdk_display_get_clipboard(display), names->str);
+        }
+        status_text("Copied signal name to clipboard.\n");
+    }
+    g_string_free(names, TRUE);
+}
+
+static void sig_popup_closed(GtkPopover *popover, gpointer data)
+{
+    (void)data;
+    if (gtk_widget_get_parent(GTK_WIDGET(popover)) != NULL) {
+        gtk_widget_unparent(GTK_WIDGET(popover));
+    }
+}
+
+static void sig_right_click_cb(GtkGestureClick *gesture,
+                               int n_press,
+                               double x,
+                               double y,
+                               gpointer data)
+{
+    GtkTreeView *tree_view = GTK_TREE_VIEW(data);
+    GtkTreePath *path = NULL;
+    GtkTreeSelection *selection;
+    int bx = 0, by = 0;
+
+    (void)gesture;
+    (void)n_press;
+
+    gtk_tree_view_convert_widget_to_bin_window_coords(tree_view, (int)x, (int)y, &bx, &by);
+    selection = gtk_tree_view_get_selection(tree_view);
+    if (gtk_tree_view_get_path_at_pos(tree_view, bx, by, &path, NULL, NULL, NULL)) {
+        if (!gtk_tree_selection_path_is_selected(selection, path)) {
+            gtk_tree_selection_unselect_all(selection);
+            gtk_tree_selection_select_path(selection, path);
+        }
+        gtk_tree_path_free(path);
+    }
+
+    if (gtk_tree_selection_count_selected_rows(selection) == 0) {
+        return;
+    }
+
+    GMenu *menu = g_menu_new();
+    g_menu_append(menu, "Append", "sstsig.append");
+    g_menu_append(menu, "Insert", "sstsig.insert");
+    g_menu_append(menu, "Replace", "sstsig.replace");
+
+    GMenu *copy_section = g_menu_new();
+    g_menu_append(copy_section, "Copy Full Name", "sstsig.copy");
+    g_menu_append_section(menu, NULL, G_MENU_MODEL(copy_section));
+    g_object_unref(copy_section);
+
+    GSimpleActionGroup *group = g_simple_action_group_new();
+    const GActionEntry entries[] = {
+        {"append", sig_context_append, NULL, NULL, NULL},
+        {"insert", sig_context_insert, NULL, NULL, NULL},
+        {"replace", sig_context_replace, NULL, NULL, NULL},
+        {"copy", sig_context_copy_name, NULL, NULL, NULL},
+    };
+    g_action_map_add_action_entries(G_ACTION_MAP(group),
+                                    entries,
+                                    G_N_ELEMENTS(entries),
+                                    tree_view);
+
+    GtkWidget *popover = gtk_popover_menu_new_from_model(G_MENU_MODEL(menu));
+    g_object_unref(menu);
+    gtk_widget_insert_action_group(popover, "sstsig", G_ACTION_GROUP(group));
+    g_object_unref(group);
+
+    gtk_popover_set_has_arrow(GTK_POPOVER(popover), FALSE);
+    gtk_widget_set_parent(popover, GTK_WIDGET(tree_view));
+    GdkRectangle rect = {(int)x, (int)y, 1, 1};
+    gtk_popover_set_pointing_to(GTK_POPOVER(popover), &rect);
+    g_signal_connect(popover, "closed", G_CALLBACK(sig_popup_closed), NULL);
+    gtk_popover_popup(GTK_POPOVER(popover));
+}
+
 static void signal_row_activated_cb(GtkTreeView *tree_view,
                                     GtkTreePath *path,
                                     GtkTreeViewColumn *column,
                                     gpointer user_data)
 {
-    (void)tree_view;
+    GtkTreeSelection *selection;
+
     (void)path;
     (void)column;
     (void)user_data;
 
-    if (GLOBALS->selected_hierarchy_name && GLOBALS->selected_sig_name) {
+    selection = gtk_tree_view_get_selection(tree_view);
+    if (selection && gtk_tree_selection_count_selected_rows(selection) > 0) {
         action_callback(GLOBALS->sst_dbl_action_type);
     }
 }
@@ -1418,6 +1611,7 @@ GtkWidget *treeboxframe(const char *title)
                 if (has_nonimplicit_directions) {
                     column = gtk_tree_view_column_new_with_attributes(
                         "Dir", gtk_cell_renderer_text_new(), "text", DIR_COLUMN, NULL);
+                    gtk_tree_view_column_set_resizable(column, TRUE);
                     gtk_tree_view_append_column(GTK_TREE_VIEW(sig_view), column);
                 }
                 /* fallthrough */
@@ -1429,10 +1623,12 @@ GtkWidget *treeboxframe(const char *title)
                     "text",
                     TYPE_COLUMN,
                     NULL);
+                gtk_tree_view_column_set_resizable(column, TRUE);
                 gtk_tree_view_append_column(GTK_TREE_VIEW(sig_view), column);
                 if (has_supplemental_datatypes && has_supplemental_vartypes) {
                     column = gtk_tree_view_column_new_with_attributes(
                         "DType", gtk_cell_renderer_text_new(), "text", DTYPE_COLUMN, NULL);
+                    gtk_tree_view_column_set_resizable(column, TRUE);
                     gtk_tree_view_append_column(GTK_TREE_VIEW(sig_view), column);
                 }
                 break;
@@ -1462,6 +1658,11 @@ GtkWidget *treeboxframe(const char *title)
                                "row-activated",
                                G_CALLBACK(signal_row_activated_cb),
                                NULL);
+
+        GtkGesture *sig_click = gtk_gesture_click_new();
+        gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(sig_click), GDK_BUTTON_SECONDARY);
+        g_signal_connect(sig_click, "pressed", G_CALLBACK(sig_right_click_cb), sig_view);
+        gtk_widget_add_controller(sig_view, GTK_EVENT_CONTROLLER(sig_click));
     }
 
     GLOBALS->dnd_sigview = sig_view;
@@ -1517,9 +1718,15 @@ GtkWidget *treeboxframe(const char *title)
                            "activate",
                            G_CALLBACK(filter_activate_cb),
                            NULL);
+    gtkwave_signal_connect(GLOBALS->filter_entry,
+                           "stop-search",
+                           G_CALLBACK(filter_stop_search_cb),
+                           NULL);
     if (GLOBALS->do_dynamic_treefilter) {
+        /* GtkSearchEntry::search-changed debounces keystrokes (~150 ms) so
+         * typing into large scopes doesn't stall the UI on every character. */
         gtkwave_signal_connect(GLOBALS->filter_entry,
-                               "changed",
+                               "search-changed",
                                G_CALLBACK(filter_activate_cb),
                                NULL);
     }

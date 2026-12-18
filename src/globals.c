@@ -1225,8 +1225,7 @@ void reload_into_new_context_2(void)
     if (GLOBALS->mouseover_mouseover_c_1) /* mouseover regenerates as the pointer moves so no real
                                              context lost */
     {
-        XXX_gtk_widget_destroy(GLOBALS->mouseover_mouseover_c_1);
-        GLOBALS->mouseover_mouseover_c_1 = NULL;
+        mouseover_destroy();
     }
 
     if (GLOBALS->window_renderopt_c_6) {
@@ -1595,6 +1594,7 @@ void reload_into_new_context(void)
     static int reloading = 0;
 
     if (!reloading) {
+        reloading = 1;
 #ifdef MAC_INTEGRATION
         osx_menu_sensitivity(FALSE);
 #endif
@@ -1637,8 +1637,7 @@ void free_and_destroy_page_context(void)
     if (GLOBALS->mouseover_mouseover_c_1) /* mouseover regenerates as the pointer moves so no real
                                              context lost */
     {
-        XXX_gtk_widget_destroy(GLOBALS->mouseover_mouseover_c_1);
-        GLOBALS->mouseover_mouseover_c_1 = NULL;
+        mouseover_destroy();
     }
 
     widget_only_destroy(&GLOBALS->window_renderopt_c_6);
